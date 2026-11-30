@@ -1,6 +1,7 @@
-import type { FraudResponse, SystemStatus } from './types'
+import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
 
 const baseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
+let dashboardRequest: Promise<DashboardOverview> | null = null
 
 export async function investigate(query: string, sessionId: string, userId = 'investigator') {
   const response = await fetch(`${baseUrl}/api/v1/fraud/investigate`, {
@@ -20,6 +21,22 @@ export async function getSystemStatus(): Promise<SystemStatus> {
     throw new Error(`Status request failed (${response.status})`)
   }
   return response.json()
+}
+
+export function getDashboardOverview(): Promise<DashboardOverview> {
+  if (!dashboardRequest) {
+    dashboardRequest = fetch(`${baseUrl}/api/v1/dashboard/overview`)
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Dashboard request failed (${response.status})`)
+        }
+        return response.json() as Promise<DashboardOverview>
+      })
+      .finally(() => {
+        dashboardRequest = null
+      })
+  }
+  return dashboardRequest
 }
 
 export async function checkHealth(): Promise<boolean> {

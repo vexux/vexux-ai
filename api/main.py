@@ -6,7 +6,7 @@ import inspect
 import re
 from dataclasses import asdict
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -17,13 +17,19 @@ from core.composition import create_agent
 from core.orchestrator import Orchestrator
 from core.audit_logger import get_events
 from core.audit_logger import emit as emit_audit
-from core.config import SUPPORTED_MODEL_PROVIDERS, load_config_from_env
+from core.config import (
+    SUPPORTED_MODEL_PROVIDERS,
+    get_config,
+    load_config_from_env,
+)
 from core.contracts.audit import make_event
 from core.contracts.response import AgentResponse
 from core.security.redaction import redact_sensitive_data
 from core.contracts.execution import AgentContext
 from core.contracts.workflow import WorkflowExecutionError
 from apps.fraud.real import close_real_agent, create_real_agent
+from apps.fraud.data.paths import fraud_database_path
+from apps.fraud.data.sqlite_store import SQLiteFraudRepository
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +83,53 @@ class FraudInvestigationResponse(BaseModel):
     trace: list[dict[str, Any]] = Field(default_factory=list)
     error: Optional[str] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class DashboardSourceStatus(BaseModel):
+    state: Literal["available", "degraded", "unavailable", "unknown"]
+    detail: str
+
+
+class DashboardMetrics(BaseModel):
+    alerts_total: int | None = None
+    alerts_open: int | None = None
+    high_severity_open_alerts: int | None = None
+    investigations_closed: int | None = None
+    investigations_in_progress: int | None = None
+
+
+class DashboardActivityPoint(BaseModel):
+    date: str
+    alerts: int
+    investigations: int
+
+
+class DashboardInvestigation(BaseModel):
+    investigation_id: str
+    customer_id: str
+    full_name: str
+    case_severity: str
+    status: str
+    opened_at: str
+    closed_at: str | None = None
+
+
+class DashboardPriorityAlert(BaseModel):
+    alert_id: str
+    customer_id: str
+    full_name: str
+    alert_type: str
+    severity: str
+    created_at: str
+
+
+class DashboardOverviewResponse(BaseModel):
+    metrics: DashboardMetrics
+    case_severity_distribution: dict[str, int] | None = None
+    activity: list[DashboardActivityPoint] = Field(default_factory=list)
+    recent_investigations: list[DashboardInvestigation] = Field(default_factory=list)
+    priority_alerts: list[DashboardPriorityAlert] = Field(default_factory=list)
+    data_sources: dict[str, DashboardSourceStatus]
 
 
 @lru_cache(maxsize=1)
@@ -528,6 +581,93 @@ def investigate_fraud(payload: FraudInvestigationRequest):
     rag_references = _extract_rag_references(response.output)
     trace = [_serialize_trace(request_id) if False else redact_sensitive_data(asdict(item) if hasattr(item, "__dataclass_fields__") else item) for item in (response.trace or [])]
     return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=response.metadata.get("user_id") or actor, success=response.success, output=redact_sensitive_data(response.output), rag_references=rag_references, trace=trace, error=redact_sensitive_data(response.error), metadata=redact_sensitive_data(response.metadata))
+
+
+@app.get("/api/v1/dashboard/overview", response_model=DashboardOverviewResponse)
+def dashboard_overview():
+    """Return bounded SQLite aggregates and independently verified source status."""
+    data: dict[str, Any] = {}
+    sqlite_status = DashboardSourceStatus(
+        state="unavailable",
+        detail="Fraud SQLite data is unavailable or not initialized.",
+    )
+    try:
+        config = get_config()
+        repository = SQLiteFraudRepository(
+            fraud_database_path(config.sql_database_path)
+        )
+        data = repository.dashboard_overview()
+        sqlite_status = DashboardSourceStatus(
+            state="available",
+            detail="Fraud SQLite database responded; metrics use read-only aggregates.",
+        )
+    except Exception as exc:
+        logger.warning(
+            "api.dashboard.sqlite_unavailable",
+            extra={"failure_type": type(exc).__name__},
+        )
+
+    neo4j_status = DashboardSourceStatus(
+        state="unknown",
+        detail="Neo4j availability could not be independently verified.",
+    )
+    if sqlite_status.state != "unavailable":
+        real_agent = None
+        try:
+            real_agent = get_real_agent()
+            graph = real_agent.knowledge_graph_registry.get("customer_graph")
+            with graph._session() as session:
+                session.run("RETURN 1 AS ok").consume()
+            neo4j_status = DashboardSourceStatus(
+                state="available",
+                detail="Neo4j customer graph responded to a read-only health check.",
+            )
+        except Exception as exc:
+            logger.warning(
+                "api.dashboard.neo4j_unverified",
+                extra={"failure_type": type(exc).__name__},
+            )
+            if real_agent is not None:
+                neo4j_status = DashboardSourceStatus(
+                    state="unavailable",
+                    detail="Neo4j customer graph did not respond to the health check.",
+                )
+    else:
+        logger.info("api.dashboard.neo4j_not_checked", extra={"reason": "sqlite_unavailable"})
+
+    if sqlite_status.state == "unavailable":
+        service_status = DashboardSourceStatus(
+            state="unavailable",
+            detail="Investigation requires the initialized fraud SQLite database.",
+        )
+    elif neo4j_status.state == "available":
+        service_status = DashboardSourceStatus(
+            state="available",
+            detail="SQLite and Neo4j are available for real investigations.",
+        )
+    elif neo4j_status.state == "unavailable":
+        service_status = DashboardSourceStatus(
+            state="degraded",
+            detail="SQLite is available, but required Neo4j graph evidence is unavailable.",
+        )
+    else:
+        service_status = DashboardSourceStatus(
+            state="unknown",
+            detail="SQLite is available; complete investigation readiness could not be verified.",
+        )
+
+    return DashboardOverviewResponse(
+        metrics=DashboardMetrics(**data.get("metrics", {})),
+        case_severity_distribution=data.get("case_severity_distribution"),
+        activity=data.get("activity", []),
+        recent_investigations=data.get("recent_investigations", []),
+        priority_alerts=data.get("priority_alerts", []),
+        data_sources={
+            "sqlite": sqlite_status,
+            "neo4j": neo4j_status,
+            "investigation_service": service_status,
+        },
+    )
 
 
 @app.get("/api/v1/status")

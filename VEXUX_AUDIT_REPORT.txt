@@ -1750,6 +1750,100 @@ Remaining limitations
   inference or production database connectivity.
 - No dependencies were installed. No commit or push was performed.
 
+Vexux-AI Phase 2: Dashboard Overview and Operational Intelligence
+================================================================
+Date: 2026-11-30
+Branch: `prod`
+
+Dashboard implementation
+------------------------
+- Added a dashboard landing page at `/dashboard`; `/` redirects there.
+  The Phase 1 investigator remains accessible at `/investigator`, with the
+  existing system status page at `/status`. Navigation includes Dashboard,
+  AI Investigator, System Status, and New conversation.
+- Added overview cards for all alerts, open alerts, open high-severity alerts,
+  closed investigations, and investigations in progress (open or monitoring).
+- Added a dated activity visualization from actual fraud-alert
+  `created_at` and `investigation_events.created_at` values. It includes only
+  dates with recorded activity, limited to the latest 14 dates; no dates,
+  comparisons, or trends are fabricated.
+- Added a recent-investigations table from SQLite `investigations`, joined to
+  customers and fraud cases, ordered by actual `opened_at`.
+- Added a priority-attention list for actual open high-severity alerts,
+  including the related customer identity and recorded alert timestamp.
+- Added backend-reported SQLite, Neo4j, and investigation-service availability.
+  Unknown availability remains explicitly unknown; an unavailable Neo4j probe
+  with responsive SQLite is reported as degraded service.
+- The stored data contains fraud-case severity, not historical deterministic
+  customer investigation risk outcomes. The chart is therefore labelled
+  “Case severity distribution,” explicitly distinguishes it from alert
+  severity, and states that historical deterministic risk classifications
+  are not persisted. No risk score is recalculated by the dashboard.
+- Dashboard aggregation uses bounded SQLite SQL aggregates and limited recent
+  rows; the SQLite aggregation connection is read-only. The frontend
+  coalesces concurrent initial overview requests and does not poll.
+
+API and metric sources
+----------------------
+- Added `GET /api/v1/dashboard/overview`, with a typed Pydantic response.
+- Reused the configured SQLite fraud database and existing real-agent
+  composition/Neo4j graph connection for source status. No fake/in-memory
+  resource is used as dashboard data.
+- Alert metrics and priority list: `fraud_alerts` (`status`, `severity`,
+  `created_at`).
+- Investigation counts and recent rows: `investigations` (`status`,
+  `opened_at`, `closed_at`) joined to `customers` and `fraud_cases`.
+- Displayed distribution: `fraud_cases.severity` only.
+- Activity: grouped calendar dates from `fraud_alerts.created_at` and
+  `investigation_events.created_at`; no synthetic date filling.
+- Partial/unavailable SQLite data produces null metrics and explicit source
+  state rather than success-shaped zero counts. Missing SQLite files are not
+  created by the dashboard.
+
+Validation actually run
+-----------------------
+- `.\.venv\Scripts\python.exe -m pytest tests\unit\test_dashboard.py tests\unit\test_fraud_dataset.py tests\unit\test_api.py -q`
+  Result: **34 passed, 27 warnings** in 2.73 seconds. Coverage includes
+  aggregate counts and grouping, empty initialized data, SQLite paths with
+  spaces, response schema/data, healthy and degraded source states, missing
+  source handling without creating a database, and timestamps restricted to
+  actual activity dates.
+- From `frontend/`, `npm run build`
+  Result: **passed**; TypeScript build and Vite production bundling completed.
+- Pylance Problems checks on modified Python API and aggregation/test files:
+  **no errors found**.
+- `git diff --check`: **passed**.
+- `frontend/package.json` has no frontend test runner/script, so no component
+  rendering tests were available. The production build does not assert
+  browser rendering. No live SQLite/Neo4j production instance was queried.
+- Test warnings are existing `datetime.utcnow()` deprecations in audit event
+  timestamp generation; unrelated to the dashboard.
+
+Changed files
+-------------
+- `api/main.py`
+- `apps/fraud/data/sqlite_store.py`
+- `frontend/src/App.tsx`
+- `frontend/src/api.ts`
+- `frontend/src/components/Dashboard.tsx` (new)
+- `frontend/src/components/Sidebar.tsx`
+- `frontend/src/types.ts`
+- `tests/unit/test_dashboard.py` (new)
+- `VEXUX_AUDIT_REPORT.txt` (this entry)
+
+Limitations and project integrity
+---------------------------------
+- Historical deterministic investigation risk outcomes and persisted partial
+  or failed investigation outcomes are not stored in the current schema.
+  Accordingly, no historical risk distribution or failed-investigation queue
+  is claimed. Stored fraud-case severity is shown as a separate measure.
+- The existing application has no investigation-history detail route; recent
+  rows are informational and do not claim to open a prior generated report.
+- Phase 1 investigation report behavior and its route remain available at
+  `/investigator`; this dashboard does not add LLM calls or alter risk scoring,
+  SQLite/Neo4j roles, or RAG evidence boundaries.
+- No dependencies were installed. No commit or push was performed.
+
 Vexux-AI Phase 1.1: Investigation Report Corrections
 ====================================================
 Date: 2026-11-30

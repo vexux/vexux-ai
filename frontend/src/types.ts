@@ -92,3 +92,50 @@ export interface SystemStatus {
   status: string
   components: Record<string, StatusComponent>
 }
+
+export interface DashboardSourceStatus {
+  state: 'available' | 'degraded' | 'unavailable' | 'unknown'
+  detail: string
+}
+
+export interface DashboardOverview {
+  metrics: {
+    alerts_total: number | null
+    alerts_open: number | null
+    high_severity_open_alerts: number | null
+    investigations_closed: number | null
+    investigations_in_progress: number | null
+  }
+  case_severity_distribution: {
+    high: number
+    medium: number
+    low: number
+  } | null
+  activity: {
+    date: string
+    alerts: number
+    investigations: number
+  }[]
+  recent_investigations: {
+    investigation_id: string
+    customer_id: string
+    full_name: string
+    case_severity: string
+    status: string
+    opened_at: string
+    closed_at: string | null
+  }[]
+  priority_alerts: {
+    alert_id: string
+    customer_id: string
+    full_name: string
+    alert_type: string
+    severity: string
+    created_at: string
+  }[]
+  data_sources: {
+    sqlite: DashboardSourceStatus
+    neo4j: DashboardSourceStatus
+    investigation_service: DashboardSourceStatus
+  }
+}

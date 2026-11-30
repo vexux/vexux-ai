@@ -362,3 +362,121 @@ class SQLiteFraudRepository:
                 table: int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
                 for table in sorted(_REQUIRED_TABLES)
             }
+
+    def dashboard_overview(self) -> dict[str, Any]:
+        """Return bounded dashboard aggregates from the initialized fraud database."""
+        self.require_initialized()
+        database_uri = (
+            f"file:{self.database_path.resolve().as_posix()}?mode=ro"
+        )
+        try:
+            connection = sqlite3.connect(database_uri, uri=True, timeout=10)
+            connection.row_factory = sqlite3.Row
+            try:
+                alerts = connection.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open,
+                        SUM(CASE WHEN status = 'open' AND severity = 'high'
+                                 THEN 1 ELSE 0 END) AS high_open
+                    FROM fraud_alerts
+                    """
+                ).fetchone()
+                investigations = connection.execute(
+                    """
+                    SELECT
+                        SUM(CASE WHEN status = 'closed' THEN 1 ELSE 0 END) AS closed,
+                        SUM(CASE WHEN status IN ('open', 'monitoring')
+                                 THEN 1 ELSE 0 END) AS in_progress
+                    FROM investigations
+                    """
+                ).fetchone()
+                severity_rows = connection.execute(
+                    """
+                    SELECT severity, COUNT(*) AS count
+                    FROM fraud_cases
+                    GROUP BY severity
+                    """
+                ).fetchall()
+                activity_rows = connection.execute(
+                    """
+                    SELECT event_date, SUM(alert_count) AS alerts,
+                           SUM(investigation_count) AS investigations
+                    FROM (
+                        SELECT date(created_at) AS event_date,
+                               COUNT(*) AS alert_count, 0 AS investigation_count
+                        FROM fraud_alerts
+                        WHERE created_at IS NOT NULL AND date(created_at) IS NOT NULL
+                        GROUP BY date(created_at)
+                        UNION ALL
+                        SELECT date(created_at) AS event_date,
+                               0 AS alert_count, COUNT(*) AS investigation_count
+                        FROM investigation_events
+                        WHERE created_at IS NOT NULL AND date(created_at) IS NOT NULL
+                        GROUP BY date(created_at)
+                    )
+                    GROUP BY event_date
+                    ORDER BY event_date DESC
+                    LIMIT 14
+                    """
+                ).fetchall()
+                recent_rows = connection.execute(
+                    """
+                    SELECT i.investigation_id, i.customer_id, c.full_name,
+                           fc.severity AS case_severity, i.status,
+                           i.opened_at, i.closed_at
+                    FROM investigations AS i
+                    JOIN customers AS c ON c.customer_id = i.customer_id
+                    JOIN fraud_cases AS fc ON fc.fraud_case_id = i.fraud_case_id
+                    ORDER BY i.opened_at DESC, i.investigation_id DESC
+                    LIMIT 8
+                    """
+                ).fetchall()
+                priority_rows = connection.execute(
+                    """
+                    SELECT a.alert_id, a.customer_id, c.full_name,
+                           a.alert_type, a.severity, a.created_at
+                    FROM fraud_alerts AS a
+                    JOIN customers AS c ON c.customer_id = a.customer_id
+                    WHERE a.status = 'open' AND a.severity = 'high'
+                    ORDER BY a.created_at DESC, a.alert_id DESC
+                    LIMIT 6
+                    """
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error as exc:
+            raise RuntimeError("SQLite dashboard aggregation failed.") from exc
+
+        return {
+            "metrics": {
+                "alerts_total": int(alerts["total"] or 0),
+                "alerts_open": int(alerts["open"] or 0),
+                "high_severity_open_alerts": int(alerts["high_open"] or 0),
+                "investigations_closed": int(investigations["closed"] or 0),
+                "investigations_in_progress": int(
+                    investigations["in_progress"] or 0
+                ),
+            },
+            "case_severity_distribution": {
+                "high": 0,
+                "medium": 0,
+                "low": 0,
+                **{row["severity"]: int(row["count"]) for row in severity_rows},
+            },
+            "activity": [
+                {
+                    "date": row["event_date"],
+                    "alerts": int(row["alerts"] or 0),
+                    "investigations": int(row["investigations"] or 0),
+                }
+                for row in reversed(activity_rows)
+            ],
+            "recent_investigations": [
+                dict(row) for row in recent_rows
+            ],
+            "priority_alerts": [
+                dict(row) for row in priority_rows
+            ],
+        }
