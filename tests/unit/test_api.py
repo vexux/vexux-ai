@@ -569,6 +569,117 @@ def test_actual_workflow_preserves_single_customer_api_contract(monkeypatch):
     assert run_calls == ["C1001"]
 
 
+def test_mixed_single_customer_request_preserves_investigation_and_marks_request_partial(
+    monkeypatch,
+):
+    workflow = _make_actual_multi_entity_workflow()
+    run_calls = []
+    original_run = workflow.run
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    client = TestClient(app)
+    baseline = client.post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": "Investigate C1001",
+            "session_id": "mixed-single-baseline",
+            "user_id": "investigator",
+        },
+    ).json()
+    mixed_response = client.post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": "Investigate C1001 and T1001",
+            "session_id": "mixed-single",
+            "user_id": "investigator",
+        },
+    )
+
+    assert mixed_response.status_code == 200
+    body = mixed_response.json()
+    investigation = body["investigation"]
+    assert body["success"] is False
+    assert body["metadata"]["status"] == "complete"
+    assert body["metadata"]["investigation_status"] == "complete"
+    assert body["metadata"]["request_status"] == "partial"
+    assert body["metadata"]["unsupported_identifiers"] == ["T1001"]
+    assert "T1001" in body["error"]
+    assert "C####" in body["error"]
+    assert investigation["summary"]["customer_id"] == "C1001"
+    assert investigation["summary"]["status"] == "complete"
+    assert investigation["summary"]["risk_assessment"] == (
+        baseline["investigation"]["summary"]["risk_assessment"]
+    )
+    assert investigation["summary"]["findings"] == baseline["investigation"]["summary"]["findings"]
+    assert investigation["sqlite"] == baseline["investigation"]["sqlite"]
+    assert run_calls == ["C1001", "C1001"]
+    outcome = investigation["activity"][-1]
+    assert outcome["event_type"] == "request_completed"
+    assert outcome["status"] == "partial"
+    assert body["trace"][-1]["request_id"] == body["request_id"]
+
+
+def test_invalid_explicit_customer_id_does_not_discard_query_customer_or_unsupported_ids(
+    monkeypatch,
+):
+    workflow = _make_actual_multi_entity_workflow()
+    run_calls = []
+    original_run = workflow.run
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": "Investigate C1001 and T1001",
+            "customer_id": "A100",
+            "session_id": "invalid-explicit-customer",
+            "user_id": "investigator",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is False
+    assert body["metadata"]["request_status"] == "partial"
+    assert body["metadata"]["unsupported_identifiers"] == ["A100", "T1001"]
+    assert body["investigation"]["summary"]["customer_id"] == "C1001"
+    assert body["investigation"]["summary"]["status"] == "complete"
+    assert all(identifier in body["error"] for identifier in ("A100", "T1001"))
+    assert run_calls == ["C1001"]
+
+
 def test_actual_workflow_keeps_graph_failure_partial_in_multi_entity_api(monkeypatch):
     workflow = _make_actual_multi_entity_workflow(fail_graph_customer="C1002")
     run_calls = []
