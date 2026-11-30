@@ -333,27 +333,48 @@ generation.
 ### Optional local Llama GGUF provider
 
 The optional `llama_cpp` provider runs an already-quantized GGUF model through
-`llama-cpp-python`. It defaults to CPU-only execution and does not download,
-quantize, or fall back to another model. The default expected file is
-`models/weights/Llama-3.2-3B-Instruct-Q4_K_M.gguf`; use a local path to an
-approved Llama 3.2 3B Instruct Q4_K_M file if it is stored elsewhere.
+`llama-cpp-python`. It defaults to CPU-only execution (`n_gpu_layers=0`),
+loads lazily, and does not download, quantize, or fall back to another model.
+The default model path is `models/gguf/Qwen3-1.7B-Q4_K_M.gguf`.
 
-Have the company-approved package source provide a wheel compatible with the
-existing Windows/Python environment. Run the command only when pip is
-configured to use that approved source (or follow the company's approved
-internal-wheel installation instructions); otherwise pip may use an
-unapproved public source:
+The target ModelScope repository is
+[QuantFactory/Qwen3-1.7B-GGUF](https://www.modelscope.cn/models/QuantFactory/Qwen3-1.7B-GGUF).
+Its repository card identifies a Qwen3-1.7B quantization and declares
+Apache-2.0. The exact file listed in ModelScope metadata is
+`Qwen3-1.7B.Q4_K_M.gguf`, size 1,282,439,264 bytes, at pinned revision
+`a9b8d97b86988145b4c3f52514dbb27b0bc1621b`; the listed SHA-256 is
+`a7ea6195f912a6ae496b3c7b16c6f7594d72140eeea8eb16ac5fa7bec8964dfd`.
+The ModelScope listing attributes the upload to `Cherrytest`; treat it as a
+third-party quantization rather than an independently attested Qwen-produced
+GGUF. Confirm company approval before downloading. The artifact is ignored by
+Git through `*.gguf` and `/models/gguf/`.
+
+With ModelScope already installed in the existing `.venv`, run the
+repository-specific downloader from the repository root. It uses ModelScope
+1.40.3's `snapshot_download(..., allow_file_pattern=...)`, pins the revision,
+requests only the Q4_K_M filename, stages it under `models/gguf/`, verifies
+the exact size and SHA-256, and refuses to replace an existing destination:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install llama-cpp-python
+.\.venv\Scripts\python.exe -m scripts.download_qwen3_1_7b_gguf
 ```
 
-Do not add an unapproved package index or build/download a wheel as a
-workaround. Obtain the GGUF file separately through an approved source, then
-set the local path and start the existing synthetic terminal:
+No model download is performed at application startup. `llama-cpp-python` is
+not included in the repository requirements and was not present in the
+inspected `.venv`; inference therefore requires an approved CPU runtime wheel
+compatible with Windows x64 and the active Python version. No compatible
+wheel/version was verified here. Do not use an unapproved package index or
+build a wheel as a workaround.
+
+Select the local GGUF and launch the existing synthetic terminal in the same
+PowerShell session:
 
 ```powershell
-$env:LLAMA_CPP_MODEL_PATH = "C:\approved\models\Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+$env:MODEL_PROVIDER = "llama_cpp"
+$env:LLAMA_CPP_MODEL_PATH = "models/gguf/Qwen3-1.7B-Q4_K_M.gguf"
+$env:LLAMA_CPP_N_CTX = "2048"
+$env:LLAMA_CPP_N_THREADS = "4"
+$env:LLAMA_CPP_MAX_NEW_TOKENS = "256"
 .\.venv\Scripts\python.exe -m scripts.manual.run_agent `
   --composition synthetic --provider llama_cpp
 ```
@@ -361,9 +382,25 @@ $env:LLAMA_CPP_MODEL_PATH = "C:\approved\models\Llama-3.2-3B-Instruct-Q4_K_M.ggu
 The terminal also accepts `--llama-cpp-model-path`,
 `--llama-cpp-n-ctx`, `--llama-cpp-n-threads`, and
 `--llama-cpp-max-new-tokens`. Defaults are context 2048, four CPU threads,
-and 256 output tokens; configured upper bounds are 8192, 16, and 1024.
-Synthetic mode uses the existing SQLite/in-memory fixtures, disables RAG,
-and keeps fraud-risk assessment deterministic.
+zero GPU layers, and 256 output tokens; configured upper bounds are 8192, 16,
+and 1024. The provider relies on llama.cpp to apply the chat template embedded
+in the GGUF, sends system and user messages, maps `do_sample` to temperature,
+and removes a completed Qwen3 `<think>...</think>` block from displayed output.
+The output-token cap bounds generation, but neither a prompt instruction nor
+tag filtering guarantees the model will not produce unmarked reasoning.
+`response_format="json"` remains prompt-based; JSON validity is not guaranteed
+or grammar-constrained by this provider.
+
+Synthetic mode uses the existing SQLite/in-memory fixtures, disables RAG, and
+keeps fraud-risk assessment deterministic. The target GGUF was not available
+locally during this implementation, and the installed environment did not
+include `llama-cpp-python`; its embedded template and actual inference have not
+been verified. A mocked unit test does not validate real model loading,
+inference quality, memory use, or performance. The file is about 1.28 GB on
+disk, while inference also needs runtime, context/KV-cache, and working memory.
+Check available RAM before first loading it; keep other memory-intensive
+applications in mind and do not increase context/thread settings until actual
+inference has been measured.
 
 To switch without changing the model configuration, select the provider
 explicitly when starting a new terminal:
@@ -375,6 +412,6 @@ explicitly when starting a new terminal:
   --composition synthetic --provider fake
 ```
 
-`llama-cpp-python` and the GGUF model are optional and are not installed or
-provided by this repository. A successful mocked unit test does not validate
-actual model loading, inference quality, memory use, or performance.
+`llama-cpp-python` and the GGUF model are optional and are not provided by
+this repository. A successful mocked unit test does not validate actual model
+loading, inference quality, memory use, or performance.

@@ -11,8 +11,8 @@ from typing import Any, Mapping
 _DEFAULT_MODEL_PATH = (
     Path(__file__).resolve().parents[2]
     / "models"
-    / "weights"
-    / "Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+    / "gguf"
+    / "Qwen3-1.7B-Q4_K_M.gguf"
 )
 
 
@@ -126,10 +126,25 @@ class LlamaCppProvider:
                 "Respond with valid JSON only. Do not include Markdown or commentary."
             )
 
-        messages = [{"role": "user", "content": prompt}]
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "Follow the user's instructions and provide a concise final "
+                    "answer without exposing private reasoning."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ]
         generation_options = dict(kwargs)
+        do_sample = generation_options.pop("do_sample", False)
+        if not isinstance(do_sample, bool):
+            raise ValueError("do_sample must be a boolean.")
         generation_options.setdefault("max_tokens", max_tokens)
-        generation_options.setdefault("temperature", 0.0)
+        generation_options.setdefault(
+            "temperature",
+            0.7 if do_sample else 0.0,
+        )
         generation_options.setdefault("top_p", 1.0)
 
         try:
@@ -139,7 +154,7 @@ class LlamaCppProvider:
                     messages=messages,
                     **generation_options,
                 )
-        except FileNotFoundError:
+        except (FileNotFoundError, RuntimeError):
             raise
         except Exception as exc:
             raise RuntimeError(
@@ -159,4 +174,17 @@ class LlamaCppProvider:
             raise RuntimeError(
                 "llama-cpp-python returned a non-text chat completion."
             )
-        return content.strip()
+        if "</think>" in content:
+            content = content.rsplit("</think>", maxsplit=1)[-1]
+        elif "<think>" in content:
+            raise RuntimeError(
+                "Qwen3 returned an incomplete thinking block without final "
+                "assistant text. Increase the output limit only after "
+                "evaluating local memory and latency."
+            )
+        final_text = content.strip()
+        if not final_text:
+            raise RuntimeError(
+                "llama-cpp-python returned no final assistant text."
+            )
+        return final_text

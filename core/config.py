@@ -37,8 +37,8 @@ _DEFAULT_QWEN3_FALLBACK_MODEL_PATH = (
 _DEFAULT_LLAMA_CPP_MODEL_PATH = (
     Path(__file__).resolve().parents[1]
     / "models"
-    / "weights"
-    / "Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+    / "gguf"
+    / "Qwen3-1.7B-Q4_K_M.gguf"
 )
 
 

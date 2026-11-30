@@ -71,10 +71,29 @@ def test_llama_provider_loads_lazily_on_cpu_and_uses_bounded_deterministic_gener
         "verbose": False,
     }
     request = instances[0].calls[0]
-    assert request["messages"] == [{"role": "user", "content": "Hello"}]
+    assert request["messages"] == [
+        {
+            "role": "system",
+            "content": (
+                "Follow the user's instructions and provide a concise final "
+                "answer without exposing private reasoning."
+            ),
+        },
+        {"role": "user", "content": "Hello"},
+    ]
     assert request["max_tokens"] == 64
     assert request["temperature"] == 0.0
     assert request["top_p"] == 1.0
+    assert "do_sample" not in request
+
+
+def test_llama_provider_defaults_to_qwen3_gguf_path():
+    provider = LlamaCppProvider()
+
+    assert provider.model_path.parts[-2:] == (
+        "gguf",
+        "Qwen3-1.7B-Q4_K_M.gguf",
+    )
 
 
 def test_llama_provider_validates_local_path_and_missing_dependency_without_fallback(
@@ -102,9 +121,48 @@ def test_llama_provider_adds_json_guidance_and_maps_max_token_alias(
     provider.generate("Give an object", response_format="json", max_tokens=8)
 
     request = instances[0].calls[0]
-    assert "Respond with valid JSON only" in request["messages"][0]["content"]
+    assert "Respond with valid JSON only" in request["messages"][1]["content"]
     assert request["max_tokens"] == 8
     assert request["temperature"] == 0.0
+
+
+def test_llama_provider_maps_sampling_and_removes_qwen_thinking_text(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(
+        monkeypatch,
+        response={
+            "choices": [
+                {
+                    "message": {
+                        "content": "<think>private reasoning</think>final answer"
+                    }
+                }
+            ]
+        },
+    )
+    provider = LlamaCppProvider(model_file(tmp_path))
+
+    assert provider.generate("Hello", do_sample=True) == "final answer"
+    assert instances[0].calls[0]["temperature"] == 0.7
+    assert "do_sample" not in instances[0].calls[0]
+
+
+def test_llama_provider_rejects_incomplete_qwen_thinking_output(
+    monkeypatch, tmp_path
+):
+    install_llama_mock(
+        monkeypatch,
+        response={
+            "choices": [
+                {"message": {"content": "<think>unfinished reasoning"}}
+            ]
+        },
+    )
+    provider = LlamaCppProvider(model_file(tmp_path))
+
+    with pytest.raises(RuntimeError, match="incomplete thinking block"):
+        provider.generate("Hello")
 
 
 def test_llama_provider_surfaces_generation_errors_without_fallback(
@@ -173,12 +231,23 @@ def test_llama_provider_lazy_loading_is_thread_safe(monkeypatch, tmp_path):
 
 
 def test_llama_provider_gateway_metadata_does_not_expose_full_path(tmp_path):
-    provider = LlamaCppProvider(model_file(tmp_path))
+    path = model_file(tmp_path)
+    provider = LlamaCppProvider(path)
     gateway = ModelGateway(provider)
 
     assert gateway.provider_metadata() == {
         "provider": "llama_cpp",
-        "model": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "model": path.name,
         "runtime_mode": "local",
     }
     assert str(tmp_path) not in str(gateway.provider_metadata())
+
+
+def test_llama_provider_integrates_with_model_gateway(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    gateway = ModelGateway(LlamaCppProvider(model_file(tmp_path)))
+
+    assert gateway.generate("Gateway prompt") == "local response"
+    assert instances[0].calls[0]["messages"][1]["content"] == "Gateway prompt"

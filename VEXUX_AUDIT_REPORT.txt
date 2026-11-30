@@ -1358,3 +1358,154 @@ Worktree status
 ---------------
 - Only `VEXUX_AUDIT_REPORT.txt` was changed for this investigation.
 - No commit or push was performed.
+
+
+Qwen3-1.7B Q4_K_M GGUF provider integration
+==========================================
+Date: 2026-11-30
+
+Initial state and scope
+-----------------------
+- Initial checked-out branch: `feature/sqlite-neo4j-migration`; worktree was
+  clean before implementation. Changes remain uncommitted and unpushed.
+- Reused the existing `LlamaCppProvider`, centralized configuration,
+  composition, and ModelGateway. The qwen3/fake providers, SQLite/Neo4j,
+  fraud workflow/scoring, and RAG implementation were not changed.
+- `.gitignore` already contained `*.gguf` and `/models/gguf/`. `git
+  check-ignore` verified that both the target file and other GGUF files under
+  `models/gguf/` are ignored, so no ignore-rule edit was required.
+
+ModelScope artifact facts
+-------------------------
+VERIFIED FROM MODELSCOPE CATALOG METADATA
+- Repository: `QuantFactory/Qwen3-1.7B-GGUF`
+  (https://www.modelscope.cn/models/QuantFactory/Qwen3-1.7B-GGUF).
+- Exact Q4_K_M artifact: `Qwen3-1.7B.Q4_K_M.gguf`.
+- ModelScope file listing reports one LFS file, **1,282,439,264 bytes**
+  (about 1.28 GB decimal / 1.19 GiB), at revision
+  `a9b8d97b86988145b4c3f52514dbb27b0bc1621b`.
+- Catalog SHA-256:
+  `a7ea6195f912a6ae496b3c7b16c6f7594d72140eeea8eb16ac5fa7bec8964dfd`.
+- Repository README describes the artifact as a llama.cpp quantization of
+  `Qwen/Qwen3-1.7B` and declares `apache-2.0`.
+- The file upload metadata identifies `Cherrytest` as committer. The catalog
+  association and README establish the repository's stated model identity,
+  but do not independently attest that Qwen produced or validated this exact
+  quantized file. Company approval remains an external prerequisite.
+
+VERIFIED EXISTING ENVIRONMENT
+- The configured existing `.venv` is CPython 3.12.4 x64 with ModelScope
+  1.40.3.
+- Runtime introspection confirmed `snapshot_download` supports
+  `model_id`, `revision`, `allow_file_pattern`, and `local_dir`; its wrapper
+  forwards the exact file filter to the compatibility downloader.
+- `llama-cpp-python` is not installed in the `.venv` and is not declared in
+  `requirements.txt` or `requirements-dev.txt`. No CPU wheel/version for this
+  environment has been verified or installed.
+- The target GGUF was not present at `models/gguf/` when checked. No model was
+  downloaded.
+
+Implementation
+--------------
+- Default configuration and direct provider construction now use
+  `models/gguf/Qwen3-1.7B-Q4_K_M.gguf`; `LLAMA_CPP_MODEL_PATH` remains the
+  override. Existing context/thread/output defaults remain 2048 / 4 / 256,
+  and the provider continues forcing `n_gpu_layers=0`.
+- The new `scripts/download_qwen3_1_7b_gguf.py` downloader pins the
+  ModelScope revision, uses `allow_file_pattern` for only the verified
+  Q4_K_M filename, stages within `models/gguf/`, checks exact size and
+  SHA-256, and refuses to replace an existing destination. It runs only when
+  explicitly invoked; application startup does not download.
+- `.env.example` documents the optional provider/path/limits while preserving
+  the existing safe `MODEL_PROVIDER=fake` default.
+- The provider sends system and user chat messages, maps the existing
+  `do_sample` kwarg to llama.cpp temperature rather than forwarding an
+  unsupported Transformers-specific kwarg, maintains the configured output
+  cap, and removes completed `<think>...</think>` sections from final text.
+  An incomplete tagged thinking block raises an explicit error. The cap and
+  tag handling do not guarantee suppression of unmarked reasoning.
+- The provider continues using llama.cpp's automatic GGUF chat-template
+  selection. The GGUF itself could not be inspected because it was not
+  downloaded; compatibility of its embedded Qwen3 template with a concrete
+  llama-cpp-python runtime is therefore not verified. `response_format="json"`
+  remains prompt-based and is not constrained or validated as valid JSON.
+- `docs/SETUP.md` records repository metadata, download command, CPU runtime
+  prerequisite, environment selection, launch/switch commands, and
+  verification limitations.
+
+Tests and checks actually run
+-----------------------------
+- Focused mocked/provider/configuration/regression command (excluding only
+  the Mistral dotenv composition test because `mistralai` is absent):
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_llama_cpp_provider.py tests\unit\test_provider_diagnostics.py tests\unit\test_modelscope_qwen3_download.py tests\unit\test_config.py tests\unit\test_fake_provider.py tests\unit\test_qwen3_provider.py -q -k "not test_dotenv_mistral_configuration_selects_mistral_provider"`
+  Result: **66 passed, 1 deselected**.
+- Synthetic terminal provider-selection regressions:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_synthetic_terminal.py -q`
+  Result: **9 passed**.
+- Final combined run of the focused provider/configuration/download/fake/Qwen3
+  and synthetic-terminal tests (with the same Mistral test exclusion):
+  **75 passed, 1 deselected**.
+- Pylance Problems check on the changed Python source and test files:
+  **No errors found**.
+- `git diff --check`: passed.
+- `.venv` did not contain `flake8`; the lint command could not run. No
+  dependency was installed.
+- An initial unfiltered focused test run exposed that the existing provider
+  wrapped the actionable missing-`llama-cpp-python` error. That error
+  propagation was corrected. Its other failure was the unrelated Mistral
+  composition test importing absent `mistralai`; it was excluded from the
+  successful focused run rather than installing dependencies.
+
+NOT ACTUALLY-RUN
+- The ModelScope downloader was tested with a mocked `snapshot_download`;
+  tests verified exact file filtering, artifact validation, and no-overwrite
+  behavior. The large ModelScope transfer was not executed.
+- No llama.cpp runtime was installed, no actual model loading or inference
+  was attempted, and no latency or memory measurement was taken.
+- The target GGUF's embedded chat-template metadata and real JSON output have
+  not been validated. Do not treat mocked tests or catalog metadata as proof
+  that real inference works.
+
+Changed files
+-------------
+- `.env.example`
+- `core/config.py`
+- `docs/SETUP.md`
+- `models/providers/llama_cpp.py`
+- `scripts/download_qwen3_1_7b_gguf.py` (new)
+- `tests/unit/test_llama_cpp_provider.py`
+- `tests/unit/test_modelscope_qwen3_download.py` (new)
+- `tests/unit/test_provider_diagnostics.py`
+
+Commands for a later explicit local setup
+-----------------------------------------
+Run from the repository root, after confirming company approval and available
+disk space/RAM. The download command invokes only ModelScope's filtered
+downloader; it does not install packages:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.download_qwen3_1_7b_gguf
+```
+
+After obtaining an approved CPU `llama-cpp-python` runtime compatible with
+CPython 3.12 x64, set these values in the PowerShell session and run the
+existing synthetic terminal:
+
+```powershell
+$env:MODEL_PROVIDER = "llama_cpp"
+$env:LLAMA_CPP_MODEL_PATH = "models/gguf/Qwen3-1.7B-Q4_K_M.gguf"
+$env:LLAMA_CPP_N_CTX = "2048"
+$env:LLAMA_CPP_N_THREADS = "4"
+$env:LLAMA_CPP_MAX_NEW_TOKENS = "256"
+.\.venv\Scripts\python.exe -m scripts.manual.run_agent `
+  --composition synthetic --provider llama_cpp
+```
+
+Switch back without changing provider code:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.manual.run_agent `
+  --composition synthetic --provider qwen3
+.\.venv\Scripts\python.exe -m scripts.manual.run_agent `
+  --composition synthetic --provider fake
+```

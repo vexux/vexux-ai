@@ -161,6 +161,32 @@ def test_llama_cpp_configuration_and_diagnostics_hide_model_directory(
     assert str(tmp_path) not in repr(config)
 
 
+def test_llama_cpp_default_model_path_and_provider_selection(
+    monkeypatch, tmp_path
+):
+    import core.config as config_module
+    from core.composition import create_agent
+    from models.providers.llama_cpp import LlamaCppProvider
+
+    monkeypatch.setattr(config_module, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("MODEL_PROVIDER", "llama_cpp")
+    monkeypatch.delenv("LLAMA_CPP_MODEL_PATH", raising=False)
+
+    config = load_config_from_env()
+    assert config.llama_cpp_model_path.endswith(
+        "models\\gguf\\Qwen3-1.7B-Q4_K_M.gguf"
+    )
+
+    custom_model_path = tmp_path / "custom.gguf"
+    monkeypatch.setenv("LLAMA_CPP_MODEL_PATH", str(custom_model_path))
+    agent = create_agent(enable_rag=False)
+    provider = agent.planner.model_gateway.provider
+
+    assert isinstance(provider, LlamaCppProvider)
+    assert provider.model_path == custom_model_path
+    assert provider._model is None
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
