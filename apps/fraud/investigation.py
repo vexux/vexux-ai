@@ -19,10 +19,18 @@ from apps.fraud.identity import DEFAULT_ACTOR
 class FraudInvestigationService:
     """Gather and correlate fraud facts through injected generic resources."""
 
-    def __init__(self, graph_registry, source_registry, policy):
+    def __init__(
+        self,
+        graph_registry,
+        source_registry,
+        policy,
+        *,
+        fail_closed_graph_evidence: bool = False,
+    ):
         self.graph_registry = graph_registry
         self.source_registry = source_registry
         self.policy = policy
+        self.fail_closed_graph_evidence = fail_closed_graph_evidence
 
     def _authorize(self, actor: str, resource_type: str, resource_name: str) -> None:
         decision = self.policy.authorize_resource(actor, resource_type, resource_name, "read")
@@ -116,6 +124,166 @@ class FraudInvestigationService:
             },
         )
 
+    def build_partial_result(
+        self,
+        customer_id: str,
+        *,
+        graph_availability: dict[str, str],
+        transaction_rows: list[dict[str, Any]],
+        alert_rows: list[dict[str, Any]],
+        investigation_rows: list[dict[str, Any]],
+        evidence: EvidenceSet,
+        resources_consulted: list[str],
+        customer_node: dict[str, Any] | None = None,
+    ) -> InvestigationResult:
+        """Return SQLite evidence without scoring when required graph evidence is missing."""
+        properties = (customer_node or {}).get("properties", {})
+        unavailable_resources = [
+            resource
+            for resource, status in graph_availability.items()
+            if status == "unavailable"
+        ]
+        not_checked_resources = [
+            resource
+            for resource, status in graph_availability.items()
+            if status == "not_checked"
+        ]
+        return InvestigationResult(
+            subject=Customer(customer_id, properties.get("name"), properties.get("risk")),
+            findings=[
+                "Investigation is incomplete because required Neo4j graph evidence is unavailable."
+            ],
+            risk_assessment=None,
+            supporting_evidence=evidence,
+            resources_consulted=list(dict.fromkeys(resources_consulted)),
+            metadata={
+                "transaction_count": len(transaction_rows),
+                "alert_count": len(alert_rows),
+                "investigation_count": len(investigation_rows),
+                "failed_resources": unavailable_resources,
+                "not_checked_resources": not_checked_resources,
+            },
+            status="partial",
+            evidence_availability={
+                "sqlite": "available",
+                "neo4j": dict(graph_availability),
+            },
+            unavailable_resources=unavailable_resources,
+        )
+
+    def _investigate_fail_closed(
+        self,
+        customer_id: str,
+        evidence: EvidenceSet,
+    ) -> InvestigationResult:
+        business_db = self.source_registry.get("business_db")
+        query_rows = (
+            (
+                "transactions",
+                "SELECT transaction_id, account_id, customer_id, merchant_id, amount, currency, occurred_at, status "
+                "FROM transactions WHERE customer_id = %s ORDER BY occurred_at",
+            ),
+            (
+                "fraud_alerts",
+                "SELECT alert_id, customer_id, transaction_id, alert_type, severity, status "
+                "FROM fraud_alerts WHERE customer_id = %s ORDER BY created_at",
+            ),
+            (
+                "investigations",
+                "SELECT investigation_id, customer_id, fraud_case_id, status "
+                "FROM investigations WHERE customer_id = %s ORDER BY opened_at",
+            ),
+        )
+        sqlite_rows = {
+            key: business_db.retrieve(query, parameters=(customer_id,))
+            for key, query in query_rows
+        }
+        for rows in sqlite_rows.values():
+            for row in rows:
+                self._add_graph_evidence(evidence, "business_db", row, "structured_data")
+
+        graph_availability = {
+            "customer_graph": "not_checked",
+            "fraud_graph": "not_checked",
+        }
+        consulted = ["business_db"]
+        customer_node = None
+        try:
+            customer_graph = self.graph_registry.get("customer_graph")
+            customer_node = customer_graph.get_node(customer_id)
+            graph_availability["customer_graph"] = "available"
+            consulted.append("customer_graph")
+            self._add_graph_evidence(
+                evidence, "customer_graph", customer_node, "graph_node"
+            )
+            customer_neighbors = customer_graph.get_neighbors(
+                customer_id,
+                direction="both",
+            )
+            for item in customer_neighbors:
+                self._add_graph_evidence(
+                    evidence, "customer_graph", item, "graph_relationship"
+                )
+        except KeyError as exc:
+            if "Node not found" in str(exc):
+                raise
+            graph_availability["customer_graph"] = "unavailable"
+            return self.build_partial_result(
+                customer_id,
+                graph_availability=graph_availability,
+                transaction_rows=sqlite_rows["transactions"],
+                alert_rows=sqlite_rows["fraud_alerts"],
+                investigation_rows=sqlite_rows["investigations"],
+                evidence=evidence,
+                resources_consulted=consulted,
+            )
+        except Exception:
+            graph_availability["customer_graph"] = "unavailable"
+            return self.build_partial_result(
+                customer_id,
+                graph_availability=graph_availability,
+                transaction_rows=sqlite_rows["transactions"],
+                alert_rows=sqlite_rows["fraud_alerts"],
+                investigation_rows=sqlite_rows["investigations"],
+                evidence=evidence,
+                resources_consulted=consulted,
+            )
+
+        try:
+            fraud_graph = self.graph_registry.get("fraud_graph")
+            fraud_neighbors = fraud_graph.get_neighbors(
+                customer_id,
+                direction="both",
+            )
+            graph_availability["fraud_graph"] = "available"
+            consulted.append("fraud_graph")
+            for item in fraud_neighbors:
+                self._add_graph_evidence(
+                    evidence, "fraud_graph", item, "graph_relationship"
+                )
+        except Exception:
+            graph_availability["fraud_graph"] = "unavailable"
+            return self.build_partial_result(
+                customer_id,
+                graph_availability=graph_availability,
+                transaction_rows=sqlite_rows["transactions"],
+                alert_rows=sqlite_rows["fraud_alerts"],
+                investigation_rows=sqlite_rows["investigations"],
+                evidence=evidence,
+                resources_consulted=consulted,
+                customer_node=customer_node,
+            )
+
+        return self.build_result(
+            customer_node=customer_node,
+            fraud_neighbors=fraud_neighbors,
+            transaction_rows=sqlite_rows["transactions"],
+            alert_rows=sqlite_rows["fraud_alerts"],
+            investigation_rows=sqlite_rows["investigations"],
+            evidence=evidence,
+            resources_consulted=consulted,
+        )
+
     def investigate(self, customer_id: str, actor: str = DEFAULT_ACTOR) -> InvestigationResult:
         if not isinstance(customer_id, str) or not customer_id.strip():
             raise ValueError("customer_id must be a non-empty string.")
@@ -130,6 +298,9 @@ class FraudInvestigationService:
             ("knowledge_source", "business_db"),
         ):
             self._authorize(actor, resource_type, resource_name)
+
+        if self.fail_closed_graph_evidence:
+            return self._investigate_fail_closed(customer_id, evidence)
 
         customer_graph = self.graph_registry.get("customer_graph")
         customer_node = customer_graph.get_node(customer_id)

@@ -283,6 +283,61 @@ def test_fraud_investigation_endpoint_uses_registered_real_workflow(monkeypatch)
         app.dependency_overrides.clear()
 
 
+def test_fraud_investigation_endpoint_reports_partial_graph_evidence(monkeypatch):
+    class StubWorkflow:
+        def execute(self, workflow_input, context):
+            from apps.fraud.domain import Customer, InvestigationResult
+
+            return InvestigationResult(
+                subject=Customer("C1001", "Alice Smith"),
+                findings=["Required Neo4j evidence is unavailable."],
+                risk_assessment=None,
+                status="partial",
+                evidence_availability={
+                    "sqlite": "available",
+                    "neo4j": {
+                        "customer_graph": "available",
+                        "fraud_graph": "unavailable",
+                    },
+                },
+                unavailable_resources=["fraud_graph"],
+                resources_consulted=["customer_graph", "business_db"],
+            )
+
+    class StubRegistry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return StubWorkflow()
+
+    class StubRealAgent:
+        workflow_registry = StubRegistry()
+
+    import api.main as main_module
+
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: StubRealAgent())
+    try:
+        response = TestClient(app).post(
+            "/api/v1/fraud/investigate",
+            json={
+                "query": "Investigate C1001",
+                "session_id": "session-fraud-partial",
+                "user_id": "investigator",
+            },
+        )
+        body = response.json()
+
+        assert response.status_code == 200
+        assert body["success"] is False
+        assert body["investigation"]["summary"]["status"] == "partial"
+        assert body["investigation"]["summary"]["risk_assessment"] is None
+        assert body["investigation"]["summary"]["evidence_availability"]["sqlite"] == "available"
+        assert body["investigation"]["summary"]["evidence_availability"]["neo4j"]["fraud_graph"] == "unavailable"
+        assert "fraud_graph" in body["error"]
+        assert "No final risk classification" in body["error"]
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_get_real_agent_calls_real_composition(monkeypatch):
     import api.main as main_module
 

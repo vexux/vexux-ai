@@ -290,6 +290,9 @@ def _build_investigation_payload(result, request_id: str, rag_references: list[d
             "customer_id": payload["subject"]["customer_id"],
             "customer_name": payload["subject"].get("name"),
             "risk_assessment": payload["risk_assessment"],
+            "status": payload["status"],
+            "evidence_availability": payload["evidence_availability"],
+            "unavailable_resources": payload["unavailable_resources"],
             "findings": payload["findings"],
             "contributing_signals": payload["contributing_signals"],
             "resources_consulted": payload["resources_consulted"],
@@ -397,8 +400,43 @@ def investigate_fraud(payload: FraudInvestigationRequest):
         rag_references = _retrieve_rag_references(real_agent, payload.query)
         investigation = _build_investigation_payload(result, request_id, rag_references)
         trace = _serialize_trace(request_id)
+        if result.status == "partial":
+            failed_resources = result.unavailable_resources
+            error = (
+                "Investigation is partial; required Neo4j graph evidence is "
+                f"unavailable for: {', '.join(failed_resources)}. "
+                "No final risk classification was produced."
+            )
+            emit_audit(make_event(
+                "request_completed",
+                request_id=request_id,
+                session_id=session_id,
+                status="partial",
+                metadata={
+                    "endpoint": "fraud_investigate",
+                    "customer_id": customer_id,
+                    "failed_resources": failed_resources,
+                },
+            ))
+            return FraudInvestigationResponse(
+                request_id=request_id,
+                session_id=session_id,
+                user_id=actor,
+                success=False,
+                investigation=investigation,
+                error=error,
+                trace=trace,
+                metadata={
+                    "workflow": "fraud_investigation",
+                    "selected_mode": "workflow",
+                    "status": result.status,
+                    "evidence_availability": result.evidence_availability,
+                    "authoritative": True,
+                    "retryable": True,
+                },
+            )
         emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="completed", metadata={"endpoint": "fraud_investigate", "customer_id": customer_id}))
-        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=True, investigation=investigation, trace=trace, metadata={"workflow": "fraud_investigation", "selected_mode": "workflow"})
+        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=True, investigation=investigation, trace=trace, metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": result.status})
 
     if re.search(r"\b(investigate|investigation|suspicious|customer)\b", payload.query, re.IGNORECASE):
         return FraudInvestigationResponse(

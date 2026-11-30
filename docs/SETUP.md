@@ -362,6 +362,14 @@ python -m scripts.manual.run_agent
 
 The interactive runner uses the real Neo4j/SQLite composition and has no
 synthetic database fallback.
+Real startup requires configured Neo4j access, a successful connectivity
+verification, the canonical seeded graph, and the canonical SQLite fraud
+database. A connection or authentication failure stops startup with an
+actionable Neo4j service error. If Neo4j becomes unavailable during an
+investigation, the response is marked partial, identifies graph availability
+separately from SQLite, and omits the final risk classification. The
+deterministic risk policy is applied only when all required graph and SQLite
+evidence has been read successfully.
 
 Code that needs only the deterministic service or the registered workflow
 should use the managed helpers so the shared Neo4j driver is closed when the
@@ -381,8 +389,9 @@ compatibility, but they do not manage the Neo4j driver's lifetime; prefer the
 managed context-manager helpers for new callers.
 
 The same terminal also supports the bundled synthetic SQLite/in-memory
-fixtures. Synthetic mode disables real SQLite and Neo4j composition, persistent memory,
-autonomous delegation, and generic RAG retrieval:
+fixtures. It prints an explicit synthetic-mode banner, disables real SQLite
+and Neo4j composition, persistent memory, and autonomous delegation, and uses
+the bundled fraud policy corpus for policy RAG:
 
 ```powershell
 python -m scripts.manual.run_agent --composition synthetic --provider fake

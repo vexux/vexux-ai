@@ -127,15 +127,34 @@ class InvestigationEvent:
 class InvestigationResult:
     subject: Customer
     findings: list[str] = field(default_factory=list)
-    risk_assessment: str = "low"
+    risk_assessment: str | None = "low"
     supporting_evidence: EvidenceSet = field(default_factory=EvidenceSet)
     contributing_signals: list[str] = field(default_factory=list)
     resources_consulted: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    status: str = "complete"
+    evidence_availability: dict[str, Any] = field(
+        default_factory=lambda: {
+            "sqlite": "available",
+            "neo4j": {
+                "customer_graph": "available",
+                "fraud_graph": "available",
+            },
+        }
+    )
+    unavailable_resources: list[str] = field(default_factory=list)
 
     def __post_init__(self):
-        if self.risk_assessment not in {"low", "medium", "high"}:
-            raise ValueError("risk_assessment must be low, medium, or high.")
+        if self.status not in {"complete", "partial"}:
+            raise ValueError("status must be complete or partial.")
+        if self.status == "complete" and self.risk_assessment not in {
+            "low",
+            "medium",
+            "high",
+        }:
+            raise ValueError("Complete investigations require a deterministic risk assessment.")
+        if self.status == "partial" and self.risk_assessment is not None:
+            raise ValueError("Partial investigations must not include a risk assessment.")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -146,6 +165,9 @@ class InvestigationResult:
             },
             "findings": list(self.findings),
             "risk_assessment": self.risk_assessment,
+            "status": self.status,
+            "evidence_availability": dict(self.evidence_availability),
+            "unavailable_resources": list(self.unavailable_resources),
             "contributing_signals": list(self.contributing_signals),
             "resources_consulted": list(self.resources_consulted),
             "metadata": dict(self.metadata),
@@ -163,22 +185,59 @@ class InvestigationResult:
     def to_user_text(self, *, one_line: bool = False) -> str:
         """Render authoritative investigation facts without model synthesis."""
         title = f"{self.subject.customer_id} Investigation"
-        risk = f"Risk: {self.risk_assessment.upper()}"
+        if self.status == "partial":
+            risk = "Risk: UNAVAILABLE (required graph evidence is incomplete)"
+        else:
+            risk = f"Risk: {self.risk_assessment.upper()}"
         findings = list(self.findings)
         resources = ", ".join(self.resources_consulted) or "none"
+        availability = self._availability_text()
         if one_line:
             finding_text = "; ".join(
                 finding.rstrip(".") for finding in findings
             ) if findings else "No findings"
-            return f"{title}: {risk.removeprefix('Risk: ')}; {finding_text}. Resources: {resources}"
+            if self.status == "complete":
+                return (
+                    f"{title}: {self.risk_assessment.upper()}; "
+                    f"{finding_text}. Resources: {resources}"
+                )
+            return (
+                f"{title}: {self.status.upper()}; "
+                f"{risk.removeprefix('Risk: ')}; {finding_text}. "
+                f"Evidence: {availability}. Resources: {resources}"
+            )
         finding_lines = "\n".join(f"- {finding}" for finding in findings) or "- No findings"
+        if self.status == "complete":
+            return (
+                f"{title}\n\nRisk: {self.risk_assessment.upper()}\n\n"
+                f"Findings:\n{finding_lines}\n\nResources consulted:\n{resources}"
+            )
         return (
-            f"{title}\n\n{risk}\n\nFindings:\n{finding_lines}\n\n"
+            f"{title}\n\nStatus: {self.status.upper()}\n{risk}\n\n"
+            f"Findings:\n{finding_lines}\n\n"
+            f"Evidence availability:\n{availability}\n\n"
             f"Resources consulted:\n{resources}"
+        )
+
+    def _availability_text(self) -> str:
+        neo4j = self.evidence_availability.get("neo4j", {})
+        neo4j_text = ", ".join(
+            f"{resource}={status}"
+            for resource, status in sorted(neo4j.items())
+        ) if isinstance(neo4j, dict) else str(neo4j)
+        return (
+            f"SQLite={self.evidence_availability.get('sqlite', 'unknown')}; "
+            f"Neo4j ({neo4j_text})"
         )
 
     def to_query_text(self, query: str) -> str:
         """Present query-specific deterministic caveats with the authoritative result."""
+        if self.status == "partial":
+            return (
+                "No final risk classification is available because required "
+                "Neo4j graph evidence is incomplete.\n\n"
+                f"{self.to_user_text()}"
+            )
         if "score" not in query.lower() and "probability" not in query.lower():
             return self.to_user_text()
         return (
@@ -257,7 +316,8 @@ class FraudComparisonResult:
 
     def to_user_text(self, *, one_line: bool = False) -> str:
         lines = [
-            f"{result.subject.customer_id}: {result.risk_assessment.upper()} risk "
+            f"{result.subject.customer_id}: "
+            f"{result.risk_assessment.upper() if result.risk_assessment else 'UNAVAILABLE'} risk "
             f"({len(result.findings)} deterministic finding(s))"
             for result in self.results
         ]

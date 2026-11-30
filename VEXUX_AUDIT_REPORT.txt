@@ -1700,3 +1700,64 @@ Changed files
 - `VEXUX_AUDIT_REPORT.txt` (this report entry)
 
 No commit or push was performed.
+
+SQLite + Neo4j fail-closed graph evidence
+-----------------------------------------
+
+Scope and implementation
+- Real composition retains its required Neo4j configuration checks,
+  `verify_connection()`, and `require_seeded()` startup checks. Startup
+  connectivity/authentication failures now include actionable Neo4j service
+  guidance.
+- Real mode requires the configured graph adapter to be `Neo4jKnowledgeGraph`;
+  an in-memory graph cannot satisfy real composition, and the real resource
+  registry contains no synthetic graph fallback.
+- Real service/workflow composition enables fail-closed graph evidence. SQLite
+  evidence is gathered and reported separately. If a required graph query
+  fails, or a dependent graph step cannot be attempted, the result is partial,
+  names unavailable/not-checked graph resources, and has no risk assessment.
+  The deterministic scoring policy is not called for an incomplete result.
+- The API exposes partial status and per-store availability and sets
+  `success=false`, while preserving the partial evidence and error details.
+  Complete-result formatting remains unchanged. Synthetic composition retains
+  its prior behavior and the terminal continues to identify synthetic mode
+  explicitly.
+- Setup documentation now describes startup checks, partial outage behavior,
+  and evidence availability.
+
+Validation actually run
+- Focused command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_fraud_real_composition.py tests\unit\test_fraud_investigation.py tests\unit\test_fraud_workflow.py tests\unit\test_fraud_presentation_and_failure.py tests\unit\test_api.py tests\unit\test_synthetic_terminal.py`
+  Result: **78 passed, 372 warnings** in 15.67 seconds.
+- Coverage includes Neo4j startup connection and authentication failures,
+  real composition rejecting in-memory graph configuration, unavailable graph
+  queries, SQLite availability independently from graph availability, no
+  risk score for partial evidence, an API partial-result response, complete
+  investigation behavior when SQLite and mocked graph resources are available,
+  and synthetic terminal regressions. The successful graph case is mocked;
+  no live Neo4j integration was executed.
+- Pylance checks on the modified Python files: **no errors found**.
+- Pylance signature compatibility check for the optional service flag:
+  **all 10 call sites compatible**.
+- `git diff --check`: passed.
+- Test output includes existing `datetime.utcnow()` deprecation warnings from
+  audit timestamp code; these were not changed as part of this task.
+
+Remaining limitations
+- Neo4j runtime availability, credentials, seeded state, and graph query
+  behavior were not verified against a live database. These results establish
+  fail-closed behavior with mocked driver/graph failures, not successful live
+  inference or production database connectivity.
+- No dependencies were installed. No commit or push was performed.
+
+Files changed for this task
+---------------------------
+- `api/main.py`
+- `apps/fraud/domain.py`
+- `apps/fraud/investigation.py`
+- `apps/fraud/real.py`
+- `apps/fraud/workflow.py`
+- `docs/SETUP.md`
+- `tests/unit/test_api.py`
+- `tests/unit/test_fraud_real_composition.py`
+- `VEXUX_AUDIT_REPORT.txt` (this entry)

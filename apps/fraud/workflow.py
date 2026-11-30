@@ -141,21 +141,21 @@ class FraudInvestigationPlanner:
                     {"query": "SELECT transaction_id, account_id, customer_id, merchant_id, amount, status "
                               "FROM transactions WHERE customer_id = %s ORDER BY occurred_at",
                      "source": "business_db", "parameters": (customer_id,)},
-                    "transactions", ["resolve_subject"], self.max_retries_per_step,
+                    "transactions", max_retries=self.max_retries_per_step,
                 ),
                 InvestigationStep(
                     "alerts", "retrieve", "business_db",
                     {"query": "SELECT alert_id, customer_id, transaction_id, alert_type, severity, status "
                               "FROM fraud_alerts WHERE customer_id = %s ORDER BY created_at",
                      "source": "business_db", "parameters": (customer_id,)},
-                    "fraud alerts", ["resolve_subject"], self.max_retries_per_step,
+                    "fraud alerts", max_retries=self.max_retries_per_step,
                 ),
                 InvestigationStep(
                     "investigations", "retrieve", "business_db",
                     {"query": "SELECT investigation_id, customer_id, fraud_case_id, status "
                               "FROM investigations WHERE customer_id = %s ORDER BY opened_at",
                      "source": "business_db", "parameters": (customer_id,)},
-                    "investigation records", ["resolve_subject"], self.max_retries_per_step,
+                    "investigation records", max_retries=self.max_retries_per_step,
                 ),
                 InvestigationStep(
                     "fraud_context", "retrieve", "fraud_graph",
@@ -539,21 +539,50 @@ class FraudInvestigationWorkflow:
         start = timed()
         outputs: dict[str, Any] = {}
         replans = 0
+        graph_availability = {
+            "customer_graph": "not_checked",
+            "fraud_graph": "not_checked",
+        }
         try:
             index = 0
             while index < len(plan.steps):
                 step = plan.steps[index]
-                if any(
-                    next(item for item in plan.steps if item.id == dependency).status
-                    != StepStatus.SUCCEEDED
+                failed_dependencies = [
+                    next(item for item in plan.steps if item.id == dependency)
                     for dependency in step.depends_on
-                ):
+                    if next(
+                        item for item in plan.steps if item.id == dependency
+                    ).status != StepStatus.SUCCEEDED
+                ]
+                if failed_dependencies:
                     step.status = StepStatus.BLOCKED
-                    raise RuntimeError(f"Investigation step '{step.id}' is blocked by a failed dependency.")
+                    if (
+                        self.service.fail_closed_graph_evidence
+                        and step.resource in graph_availability
+                    ):
+                        graph_availability[step.resource] = "not_checked"
+                        index += 1
+                        continue
+                    raise RuntimeError(
+                        f"Investigation step '{step.id}' is blocked by a failed dependency."
+                    )
                 self._audit("step_execution", correlation_id, task_id=step.id, status="started",
                             resource_name=step.resource)
-                self._execute_step(step, context)
+                try:
+                    self._execute_step(step, context)
+                except RuntimeError as exc:
+                    if (
+                        not self.service.fail_closed_graph_evidence
+                        or step.resource not in graph_availability
+                        or "Node not found" in str(exc)
+                    ):
+                        raise
+                    graph_availability[step.resource] = "unavailable"
+                    index += 1
+                    continue
                 outputs[step.id] = step.output
+                if step.resource in graph_availability:
+                    graph_availability[step.resource] = "available"
                 self._audit("step_execution", correlation_id, task_id=step.id, status="completed",
                             resource_name=step.resource)
                 if step.id == "fraud_context" and self._has_suspicious_relationship(step.output):
@@ -590,7 +619,38 @@ class FraudInvestigationWorkflow:
             for step in plan.steps:
                 for item in step.evidence.items:
                     evidence.add(item)
-            customer_node = outputs["resolve_subject"]["result"]
+            customer_node_output = outputs.get("resolve_subject", {})
+            customer_node = customer_node_output.get("result")
+            if self.service.fail_closed_graph_evidence and any(
+                status != "available" for status in graph_availability.values()
+            ):
+                result = self.service.build_partial_result(
+                    customer_id,
+                    graph_availability=graph_availability,
+                    transaction_rows=self._results(outputs.get("transactions")),
+                    alert_rows=self._results(outputs.get("alerts")),
+                    investigation_rows=self._results(outputs.get("investigations")),
+                    evidence=evidence,
+                    resources_consulted=[
+                        step.resource for step in plan.steps
+                        if step.status == StepStatus.SUCCEEDED and step.resource
+                    ],
+                    customer_node=customer_node,
+                )
+                metrics.increment("failed_investigations")
+                self._audit(
+                    "investigation_partial",
+                    correlation_id,
+                    status="partial",
+                    duration_ms=duration_ms(start),
+                    metadata={
+                        "failed_resources": result.unavailable_resources,
+                        "replan_count": replans,
+                        "sqlite_availability": result.evidence_availability["sqlite"],
+                    },
+                )
+                return result
+
             result = self.service.build_result(
                 customer_node=customer_node,
                 fraud_neighbors=self._results(outputs.get("fraud_context")),

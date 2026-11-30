@@ -71,11 +71,41 @@ def create_real_agent():
     )
     driver = None
     try:
-        core_graph = agent.knowledge_graph_registry.get(config.neo4j_graph_name)
-        driver = core_graph._driver
+        try:
+            core_graph = agent.knowledge_graph_registry.get(
+                config.neo4j_graph_name
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Neo4j graph service '{config.neo4j_graph_name}' is not "
+                "registered. Real fraud composition requires the configured "
+                "Neo4j graph and never substitutes an in-memory graph."
+            ) from exc
+        driver = getattr(core_graph, "_driver", None)
+        if not isinstance(core_graph, Neo4jKnowledgeGraph):
+            raise RuntimeError(
+                f"Neo4j graph service '{config.neo4j_graph_name}' resolved to "
+                f"{type(core_graph).__name__}; real fraud composition requires "
+                "Neo4jKnowledgeGraph and never uses an in-memory fallback."
+            )
         graph_store = Neo4jFraudStore(driver, database)
-        graph_store.verify_connection()
-        graph_store.require_seeded()
+        try:
+            graph_store.verify_connection()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Neo4j graph service '{uri}' is unavailable or rejected "
+                "authentication. Verify DBMS availability, URI, username, "
+                "password, and database access."
+            ) from exc
+        try:
+            graph_store.require_seeded()
+        except Exception as exc:
+            if "canonical Neo4j fraud dataset is not present" in str(exc):
+                raise
+            raise RuntimeError(
+                f"Neo4j graph service '{uri}' became unavailable while "
+                "checking the required seeded graph evidence."
+            ) from exc
 
         graphs = KnowledgeGraphRegistry()
         for name, aliases in (
@@ -125,6 +155,7 @@ def create_real_agent():
                 graph_registry=graphs,
                 source_registry=sources,
                 policy=policy,
+                fail_closed_graph_evidence=True,
             ),
             execution_manager=agent.execution_manager,
             resource_router=agent.resource_router,
@@ -144,6 +175,7 @@ def create_real_investigation_service() -> FraudInvestigationService:
         graph_registry=agent.knowledge_graph_registry,
         source_registry=agent.execution_manager.knowledge_source_registry,
         policy=agent.policy,
+        fail_closed_graph_evidence=True,
     )
 
 
