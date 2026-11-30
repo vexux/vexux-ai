@@ -40,6 +40,18 @@ class ModelGateway:
         )
         return result
 
+    def prompt_budget(
+        self,
+        prompt: str,
+        *,
+        max_new_tokens: int,
+    ) -> dict[str, int | bool] | None:
+        """Return provider token-budget facts when the provider supports them."""
+        budgeter = getattr(self.provider, "prompt_budget", None)
+        if not callable(budgeter):
+            return None
+        return budgeter(prompt, max_new_tokens=max_new_tokens)
+
     def provider_metadata(self) -> dict[str, str]:
         """Return non-secret metadata for the active provider."""
         metadata = getattr(self.provider, "metadata", None)

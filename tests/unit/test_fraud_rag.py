@@ -2,6 +2,8 @@ import re
 import sys
 import types
 
+import pytest
+
 from agent.planner import Planner
 from agent.response_synthesizer import ResponseSynthesizer
 from apps.fraud.workflow import FraudInvestigationWorkflow
@@ -441,3 +443,210 @@ def test_response_synthesizer_uses_only_retrieved_source_metadata_for_citation()
     assert response.endswith(
         "Sources:\n- shared_device_guidelines.md — Investigative significance (chunk 0)"
     )
+
+
+def test_response_synthesis_prioritizes_retrieved_chunks_and_keeps_citations():
+    class LimitedGateway:
+        def __init__(self):
+            self.prompt = None
+
+        def prompt_budget(self, prompt, *, max_new_tokens):
+            prompt_tokens = len(prompt.split())
+            output_tokens = min(max_new_tokens, 20)
+            return {
+                "prompt_tokens": prompt_tokens,
+                "output_tokens": output_tokens,
+                "context_window": 280,
+                "fits": prompt_tokens + output_tokens <= 280,
+            }
+
+        def generate(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return "Grounded summary."
+
+    gateway = LimitedGateway()
+    chunks = [
+        {
+            "document": "LOW_EVIDENCE " + "lowdetail " * 45,
+            "score": 0.1,
+            "source": "low.md",
+            "title": "Low relevance",
+            "chunk_index": 1,
+        },
+        {
+            "document": "HIGH_EVIDENCE " + "highdetail " * 45,
+            "score": 0.95,
+            "source": "high.md",
+            "title": "High relevance",
+            "chunk_index": 2,
+        },
+        {
+            "document": "MID_EVIDENCE " + "middetail " * 45,
+            "score": 0.6,
+            "source": "mid.md",
+            "title": "Medium relevance",
+            "chunk_index": 3,
+        },
+    ]
+
+    response = ResponseSynthesizer(gateway).synthesize(
+        "Explain the relevant policy.",
+        [
+            Observation(
+                success=True,
+                output={"query": "Explain the relevant policy.", "results": chunks, "context_found": True},
+                metadata={"capability": "retrieval"},
+            )
+        ],
+    )
+
+    assert gateway.prompt is not None
+    assert "HIGH_EVIDENCE" in gateway.prompt
+    assert "LOW_EVIDENCE" not in gateway.prompt
+    assert response.endswith("Sources:\n- high.md — High relevance (chunk 2)")
+
+
+def test_response_synthesis_fails_recoverably_without_truncating_operational_results():
+    class BudgetGateway:
+        def __init__(self):
+            self.prompt = None
+            self.generated = False
+
+        def prompt_budget(self, prompt, *, max_new_tokens):
+            self.prompt = prompt
+            return {
+                "prompt_tokens": 5012,
+                "output_tokens": 256,
+                "context_window": 2048,
+                "fits": False,
+            }
+
+        def generate(self, prompt, **_kwargs):
+            self.generated = True
+            return "misleading success"
+
+    class OperationalResult:
+        def to_query_text(self, _query):
+            return (
+                "Risk: UNAVAILABLE. Required Neo4j evidence is unavailable; "
+                "SQLite evidence remains available."
+            )
+
+    gateway = BudgetGateway()
+    synthesizer = ResponseSynthesizer(gateway)
+
+    from agent.response_synthesizer import ResponseSynthesisError
+
+    with pytest.raises(ResponseSynthesisError, match="cannot safely fit") as error:
+        synthesizer.synthesize(
+            "Investigate the customer and explain policy.",
+            [
+                Observation(success=True, output=OperationalResult()),
+                Observation(
+                    success=True,
+                    output={
+                        "context_found": True,
+                        "results": [{
+                            "document": "Relevant policy.",
+                            "score": 0.9,
+                            "source": "policy.md",
+                            "title": "Policy",
+                        }],
+                    },
+                    metadata={"capability": "retrieval"},
+                ),
+            ],
+        )
+
+    assert error.value.code == "context_window_exceeded"
+    assert error.value.details == {
+        "prompt_tokens": 5012,
+        "output_tokens": 256,
+        "context_window": 2048,
+    }
+    assert gateway.prompt is not None
+    assert "Risk: UNAVAILABLE" in gateway.prompt
+    assert "SQLite evidence remains available" in gateway.prompt
+    assert not gateway.generated
+
+
+def test_response_synthesis_does_not_drop_all_policy_context_to_fit():
+    class Gateway:
+        def __init__(self):
+            self.generated = False
+
+        def prompt_budget(self, prompt, *, max_new_tokens):
+            has_policy = "ONLY_THIS_POLICY" in prompt
+            return {
+                "prompt_tokens": 100 if has_policy else 20,
+                "output_tokens": 20,
+                "context_window": 40,
+                "fits": not has_policy,
+            }
+
+        def generate(self, _prompt, **_kwargs):
+            self.generated = True
+            return "Unsupported answer."
+
+    gateway = Gateway()
+    from agent.response_synthesizer import ResponseSynthesisError
+
+    with pytest.raises(ResponseSynthesisError, match="retaining policy context"):
+        ResponseSynthesizer(gateway).synthesize(
+            "Answer using the policy.",
+            [
+                Observation(
+                    success=True,
+                    output={
+                        "context_found": True,
+                        "results": [{
+                            "document": "ONLY_THIS_POLICY",
+                            "score": 0.9,
+                            "source": "policy.md",
+                        }],
+                    },
+                    metadata={"capability": "retrieval"},
+                )
+            ],
+        )
+
+    assert gateway.generated is False
+
+
+def test_agent_returns_failed_response_when_provider_context_budget_is_exceeded():
+    from models.providers.llama_cpp import PromptContextLimitError
+
+    class FailingGateway:
+        def generate(self, _prompt, **_kwargs):
+            raise PromptContextLimitError(
+                prompt_tokens=5012,
+                output_tokens=256,
+                context_window=2048,
+            )
+
+    with create_demo_agent() as agent:
+        agent.execution_manager.retrieval.retrieve = lambda *_args, **_kwargs: [
+            {
+                "document": "A shared device is an investigative lead.",
+                "score": 0.9,
+                "source": "shared_device_guidelines.md",
+                "title": "Investigative significance",
+                "chunk_index": 0,
+            }
+        ]
+        agent.response_synthesizer.model_gateway = FailingGateway()
+        response = agent.run(
+            "What does a shared device indicate?",
+            user_id="investigator",
+        )
+
+    assert response.success is False
+    assert response.output is None
+    assert response.error is not None
+    assert "context limit exceeded" in response.error.lower()
+    assert response.metadata["response_error"] == {
+        "code": "context_window_exceeded",
+        "prompt_tokens": 5012,
+        "output_tokens": 256,
+        "context_window": 2048,
+    }

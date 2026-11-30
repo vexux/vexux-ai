@@ -1761,3 +1761,67 @@ Files changed for this task
 - `tests/unit/test_api.py`
 - `tests/unit/test_fraud_real_composition.py`
 - `VEXUX_AUDIT_REPORT.txt` (this entry)
+
+Llama.cpp context-window overflow fix
+------------------------------------
+
+Observed failure
+- The reported generation request attempted 5,012 prompt tokens with a
+  configured 2,048-token context. Before the fix, the Llama.cpp provider sent
+  the chat request directly to `create_chat_completion()` without counting the
+  rendered chat prompt or reserving output tokens.
+
+Verified implementation details
+- The active `.venv` contains `llama-cpp-python` 0.3.38. Its `Llama.tokenize`
+  method accepts UTF-8 bytes plus `add_bos` and `special` flags. In this
+  installed version, `create_chat_completion()` selects the model's chat
+  handler, renders the prompt, tokenizes it with `special=True`, and then
+  performs completion.
+- The provider now uses that same chat handler and tokenizer route to measure
+  the fully rendered system/user prompt before every completion. It checks
+  `prompt_tokens + effective_max_new_tokens <= configured n_ctx`; output is
+  capped at the provider's configured maximum. It does not increase `n_ctx`.
+- If exact chat-template tokenization cannot be performed, generation fails
+  closed. A structured `PromptContextLimitError` reports prompt tokens,
+  output reservation, context window, and an actionable message.
+- The gateway exposes provider token-budget facts to synthesis. Synthesis
+  ranks explicitly identified policy/reference retrieval chunks by similarity
+  and removes the lowest-ranked chunks first when needed. It retains source
+  metadata for chunks used in the final prompt and citations. It does not
+  truncate customer findings, SQLite evidence, risk explanations, or
+  unavailable-resource warnings. If required operational content cannot fit,
+  or fitting would require removing all retrieved policy context, it returns a
+  structured recoverable context-limit failure.
+- The agent catches structured synthesis errors and returns
+  `success=false`, no output, and a `response_error` code/details object,
+  rather than emitting an unhandled traceback or a misleading success.
+- Setup documentation describes budgeting, evidence prioritization, and
+  failure behavior.
+
+Validation actually run
+- Focused command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_llama_cpp_provider.py tests\unit\test_fraud_rag.py tests\unit\test_follow_up_and_progress.py tests\unit\test_multi_task_failure.py tests\unit\test_api.py tests\unit\test_fraud_real_composition.py tests\unit\test_synthetic_terminal.py`
+  Result: **100 passed, 250 warnings** in 12.02 seconds.
+- Tests cover normal and oversized prompts, exact chat-template token counts,
+  output reservation and configured maximum, preservation/prioritization of
+  the highest similarity reference chunks and citations, safe failure when
+  operational content or retained policy context cannot fit, and unsuccessful
+  AgentResponse handling after provider failures.
+- Pylance Problems checks on all modified Python implementation and test
+  files: **no errors found**.
+- `git diff --check`: passed.
+- The warnings are existing `datetime.utcnow()` deprecations in audit
+  timestamp code; they are unrelated and were not modified.
+
+Limitations and changed files
+- Tests use mocked GGUF/provider behavior. The user-reported overflow was not
+  reproduced against the actual GGUF, and no model was loaded or inference run.
+  Real chat-template behavior is grounded in the installed
+  `llama-cpp-python` implementation but must still be confirmed with the
+  selected GGUF at runtime.
+- Files changed for this task: `agent/agent.py`,
+  `agent/response_synthesizer.py`, `core/model_gateway/gateway.py`,
+  `docs/SETUP.md`, `models/providers/llama_cpp.py`,
+  `tests/unit/test_fraud_rag.py`, and `tests/unit/test_llama_cpp_provider.py`.
+- This report entry is being added separately; no dependencies were installed,
+  no model files were changed, and no commit or push was made.

@@ -4,11 +4,15 @@ import sys
 import threading
 import time
 from types import ModuleType
+from types import SimpleNamespace
 
 import pytest
 
 from core.model_gateway.gateway import ModelGateway
-from models.providers.llama_cpp import LlamaCppProvider
+from models.providers.llama_cpp import (
+    LlamaCppProvider,
+    PromptContextLimitError,
+)
 
 
 class MockLlama:
@@ -18,6 +22,25 @@ class MockLlama:
             "choices": [{"message": {"content": "local response"}}]
         }
         self.calls = []
+        self.chat_format = "mock"
+        self.chat_handler = self._format_chat
+        self._chat_handlers = {}
+
+    @staticmethod
+    def _format_chat(*, messages, **_kwargs):
+        rendered = "".join(
+            f"<{message['role']}>\n{message['content']}\n"
+            for message in messages
+        )
+        return SimpleNamespace(
+            prompt=f"{rendered}<assistant>\n",
+            added_special=True,
+        )
+
+    @staticmethod
+    def tokenize(text, *, add_bos=True, special=False):
+        tokens = text.decode("utf-8").split()
+        return (["<bos>"] if add_bos else []) + tokens
 
     def create_chat_completion(self, **kwargs):
         self.calls.append(kwargs)
@@ -85,6 +108,59 @@ def test_llama_provider_loads_lazily_on_cpu_and_uses_bounded_deterministic_gener
     assert request["temperature"] == 0.0
     assert request["top_p"] == 1.0
     assert "do_sample" not in request
+
+
+def test_llama_provider_budget_counts_rendered_chat_prompt_and_reserves_output(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    provider = LlamaCppProvider(
+        model_file(tmp_path),
+        n_ctx=256,
+        max_new_tokens=24,
+    )
+
+    budget = provider.prompt_budget("A short prompt", max_new_tokens=100)
+    assert budget["prompt_tokens"] == len(
+        instances[0].tokenize(
+            instances[0]._format_chat(
+                messages=provider._chat_messages("A short prompt")
+            ).prompt.encode("utf-8"),
+            add_bos=False,
+            special=True,
+        )
+    )
+    assert budget["output_tokens"] == 24
+    assert budget["fits"] is True
+
+    assert provider.generate("A short prompt", max_new_tokens=100) == "local response"
+    assert instances[0].calls[0]["max_tokens"] == 24
+
+
+def test_llama_provider_rejects_context_overflow_before_generation(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    provider = LlamaCppProvider(
+        model_file(tmp_path),
+        n_ctx=64,
+        max_new_tokens=16,
+    )
+
+    with pytest.raises(PromptContextLimitError, match="Prompt context limit exceeded") as error:
+        provider.generate("oversized " * 100)
+
+    assert error.value.prompt_tokens > 0
+    assert error.value.output_tokens == 16
+    assert error.value.context_window == 64
+    assert instances[0].calls == []
+
+
+def test_llama_provider_rejects_configuration_with_no_prompt_reservation(
+    tmp_path,
+):
+    with pytest.raises(ValueError, match="smaller than n_ctx"):
+        LlamaCppProvider(model_file(tmp_path), n_ctx=16, max_new_tokens=16)
 
 
 def test_llama_provider_defaults_to_qwen3_gguf_path():
@@ -170,9 +246,7 @@ def test_llama_provider_surfaces_generation_errors_without_fallback(
 ):
     module = ModuleType("llama_cpp")
 
-    class FailingLlama:
-        def __init__(self, **_kwargs):
-            pass
+    class FailingLlama(MockLlama):
 
         def create_chat_completion(self, **_kwargs):
             raise OSError("local runtime failed")
@@ -249,5 +323,9 @@ def test_llama_provider_integrates_with_model_gateway(
     instances = install_llama_mock(monkeypatch)
     gateway = ModelGateway(LlamaCppProvider(model_file(tmp_path)))
 
+    budget = gateway.prompt_budget("Gateway prompt", max_new_tokens=12)
     assert gateway.generate("Gateway prompt") == "local response"
+    assert budget is not None
+    assert budget["output_tokens"] == 12
+    assert budget["fits"] is True
     assert instances[0].calls[0]["messages"][1]["content"] == "Gateway prompt"

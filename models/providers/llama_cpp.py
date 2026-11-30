@@ -16,6 +16,30 @@ _DEFAULT_MODEL_PATH = (
 )
 
 
+class PromptContextLimitError(RuntimeError):
+    """Raised when a fully rendered chat prompt cannot fit its context budget."""
+
+    code = "context_window_exceeded"
+
+    def __init__(
+        self,
+        *,
+        prompt_tokens: int,
+        output_tokens: int,
+        context_window: int,
+    ) -> None:
+        self.prompt_tokens = prompt_tokens
+        self.output_tokens = output_tokens
+        self.context_window = context_window
+        super().__init__(
+            "Prompt context limit exceeded: the rendered chat prompt uses "
+            f"{prompt_tokens} tokens and reserves {output_tokens} output tokens, "
+            f"exceeding the configured context window of {context_window}. "
+            "Shorten the request or reduce non-critical retrieved reference "
+            "context; investigation findings and evidence are not truncated."
+        )
+
+
 class LlamaCppProvider:
     """Run a local GGUF model through llama-cpp-python."""
 
@@ -37,6 +61,10 @@ class LlamaCppProvider:
         self.max_new_tokens = self._positive_int(
             max_new_tokens, "max_new_tokens", maximum=1024
         )
+        if self.max_new_tokens >= self.n_ctx:
+            raise ValueError(
+                "max_new_tokens must be smaller than n_ctx to reserve prompt space."
+            )
         self.model_name = self.model_path.name
         self._model: Any = None
         self._load_lock = threading.Lock()
@@ -96,6 +124,82 @@ class LlamaCppProvider:
             self._model = model
             return model
 
+    @staticmethod
+    def _chat_messages(prompt: str) -> list[dict[str, str]]:
+        return [
+            {
+                "role": "system",
+                "content": (
+                    "Follow the user's instructions and provide a concise final "
+                    "answer without exposing private reasoning."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ]
+
+    def _prompt_budget(
+        self,
+        model: Any,
+        messages: list[dict[str, str]],
+        output_tokens: int,
+    ) -> dict[str, int | bool]:
+        try:
+            chat_handlers = getattr(model, "_chat_handlers", None) or {}
+            chat_format = getattr(model, "chat_format", None)
+            handler = (
+                getattr(model, "chat_handler", None)
+                or chat_handlers.get(chat_format)
+            )
+            if handler is None:
+                from llama_cpp import llama_chat_format
+
+                handler = llama_chat_format.get_chat_completion_handler(chat_format)
+            formatted = handler(llama=model, messages=messages)
+            prompt_tokens = len(
+                model.tokenize(
+                    formatted.prompt.encode("utf-8"),
+                    add_bos=not formatted.added_special,
+                    special=True,
+                )
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "Could not count the exact rendered chat-template tokens; "
+                "refusing to generate without a safe context budget."
+            ) from exc
+
+        return {
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": output_tokens,
+            "context_window": self.n_ctx,
+            "fits": prompt_tokens + output_tokens <= self.n_ctx,
+        }
+
+    def prompt_budget(
+        self,
+        prompt: str,
+        *,
+        max_new_tokens: int | None = None,
+    ) -> dict[str, int | bool]:
+        """Measure the exact chat-template prompt and reserve output tokens."""
+        requested_tokens = (
+            self.max_new_tokens
+            if max_new_tokens is None
+            else self._positive_int(
+                max_new_tokens,
+                "max_new_tokens",
+                maximum=1_000_000,
+            )
+        )
+        output_tokens = min(requested_tokens, self.max_new_tokens)
+        model = self._get_model()
+        with self._generation_lock:
+            return self._prompt_budget(
+                model,
+                self._chat_messages(prompt),
+                output_tokens,
+            )
+
     def generate(
         self,
         prompt: str,
@@ -126,21 +230,12 @@ class LlamaCppProvider:
                 "Respond with valid JSON only. Do not include Markdown or commentary."
             )
 
-        messages = [
-            {
-                "role": "system",
-                "content": (
-                    "Follow the user's instructions and provide a concise final "
-                    "answer without exposing private reasoning."
-                ),
-            },
-            {"role": "user", "content": prompt},
-        ]
+        messages = self._chat_messages(prompt)
         generation_options = dict(kwargs)
         do_sample = generation_options.pop("do_sample", False)
         if not isinstance(do_sample, bool):
             raise ValueError("do_sample must be a boolean.")
-        generation_options.setdefault("max_tokens", max_tokens)
+        generation_options["max_tokens"] = max_tokens
         generation_options.setdefault(
             "temperature",
             0.7 if do_sample else 0.0,
@@ -150,11 +245,18 @@ class LlamaCppProvider:
         try:
             model = self._get_model()
             with self._generation_lock:
+                budget = self._prompt_budget(model, messages, max_tokens)
+                if not budget["fits"]:
+                    raise PromptContextLimitError(
+                        prompt_tokens=int(budget["prompt_tokens"]),
+                        output_tokens=max_tokens,
+                        context_window=self.n_ctx,
+                    )
                 response = model.create_chat_completion(
                     messages=messages,
                     **generation_options,
                 )
-        except (FileNotFoundError, RuntimeError):
+        except (FileNotFoundError, PromptContextLimitError, RuntimeError):
             raise
         except Exception as exc:
             raise RuntimeError(

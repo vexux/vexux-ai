@@ -496,8 +496,15 @@ The terminal also accepts `--llama-cpp-model-path`,
 `--llama-cpp-n-ctx`, `--llama-cpp-n-threads`, and
 `--llama-cpp-max-new-tokens`. Defaults are context 2048, four CPU threads,
 zero GPU layers, and 256 output tokens; configured upper bounds are 8192, 16,
-and 1024. The provider relies on llama.cpp to apply the chat template embedded
-in the GGUF, sends system and user messages, maps `do_sample` to temperature,
+and 1024. Before generation, the provider applies the same GGUF chat handler
+used by `create_chat_completion()` and counts its rendered prompt with the
+loaded model tokenizer. It reserves the effective output-token limit inside
+`LLAMA_CPP_N_CTX`; it never increases context size or silently truncates
+operational findings. When a multi-task response is too large, lower-score
+retrieved reference chunks may be removed first while retaining source
+references. If required operational content and at least one retrieved
+reference cannot fit, the request returns a recoverable context-limit failure.
+The provider sends system and user messages, maps `do_sample` to temperature,
 and removes a completed Qwen3 `<think>...</think>` block from displayed output.
 The output-token cap bounds generation, but neither a prompt instruction nor
 tag filtering guarantees the model will not produce unmarked reasoning.

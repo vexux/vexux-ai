@@ -17,7 +17,10 @@ from core.contracts.identity import SecurityContext
 from core.contracts.progress import ProgressReporter
 from core.context.follow_up import interpret_follow_up
 from core.observability import log_event, metrics
-from agent.response_synthesizer import ResponseSynthesizer
+from agent.response_synthesizer import (
+    ResponseSynthesisError,
+    ResponseSynthesizer,
+)
 
 class Agent:
 
@@ -1103,11 +1106,50 @@ class Agent:
                     status="started",
                 )
                 response_started = time.perf_counter()
-                final_output = self.response_synthesizer.synthesize(
-                    query,
-                    context.observations,
-                    conversation_context=conversation_context,
-                )
+                try:
+                    final_output = self.response_synthesizer.synthesize(
+                        query,
+                        context.observations,
+                        conversation_context=conversation_context,
+                    )
+                except ResponseSynthesisError as exc:
+                    response_duration_ms = (
+                        time.perf_counter() - response_started
+                    ) * 1000.0
+                    timings_for_call = getattr(
+                        self.response_synthesizer,
+                        "timings_for_current_call",
+                        None,
+                    )
+                    response_component_timings = (
+                        timings_for_call()
+                        if callable(timings_for_call)
+                        else {}
+                    )
+                    self._emit_progress(
+                        "response_completed",
+                        "response",
+                        "Response generation failed.",
+                        status="failed",
+                        duration_ms=response_duration_ms,
+                    )
+                    return AgentResponse(
+                        success=False,
+                        output=None,
+                        error=str(exc),
+                        trace=context.observations,
+                        metadata={
+                            "request_id": context.request_id,
+                            "response_error": {
+                                "code": exc.code,
+                                **exc.details,
+                            },
+                            "timings_ms": {
+                                "response": round(response_duration_ms, 2),
+                                **response_component_timings,
+                            },
+                        },
+                    )
                 response_component_timings = {}
                 timings_for_call = getattr(
                     self.response_synthesizer,
