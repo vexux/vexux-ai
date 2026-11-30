@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Send, Wifi, WifiOff } from 'lucide-react'
 import { checkHealth, investigate } from '../api'
 import type { FraudResponse } from '../types'
-import { useConversations, type ConversationMessage } from '../conversations'
+import { useConversations } from '../conversations'
 import InvestigationReport from './InvestigationReport'
 
 function finalRequestOutcome(response: FraudResponse) {
@@ -22,31 +22,37 @@ const starters = [
 ]
 
 export default function ChatWorkspace() {
-  const { activeId, activeConversation, updateMessages } = useConversations()
-  const sessionId = activeId
-  const [messages, setMessages] = useState<ConversationMessage[]>(activeConversation.messages)
+  const { activeId, activeConversation, appendMessage } = useConversations()
   const [input, setInput] = useState('')
-  const [executing, setExecuting] = useState(false)
+  const [pendingConversations, setPendingConversations] = useState<Set<string>>(() => new Set())
   const [connected, setConnected] = useState<boolean | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
+  const messages = activeConversation.messages
+  const executing = pendingConversations.has(activeId)
 
   useEffect(() => { void checkHealth().then(setConnected); const timer = window.setInterval(() => void checkHealth().then(setConnected), 15000); return () => window.clearInterval(timer) }, [])
-  useEffect(() => { setMessages(activeConversation.messages); setInput('') }, [activeId])
-  useEffect(() => { updateMessages(activeId, messages) }, [activeId, messages, updateMessages])
+  useEffect(() => { setInput('') }, [activeId])
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, executing])
 
   const submit = async (text?: string) => {
     const query = (text ?? input).trim()
     if (!query || executing) return
+    const requestConversationId = activeId
     setInput('')
-    setExecuting(true)
-    setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', text: query }])
+    setPendingConversations((current) => new Set(current).add(requestConversationId))
+    appendMessage(requestConversationId, { id: crypto.randomUUID(), role: 'user', text: query })
     try {
-      const response = await investigate(query, sessionId)
-      setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'assistant', text: response.success ? undefined : response.error || 'The investigation could not be completed.', response }])
+      const response = await investigate(query, requestConversationId)
+      appendMessage(requestConversationId, { id: crypto.randomUUID(), role: 'assistant', text: response.success ? undefined : response.error || 'The investigation could not be completed.', response })
     } catch (error) {
-      setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'assistant', text: error instanceof Error ? error.message : 'Backend connection failed.' }])
-    } finally { setExecuting(false) }
+      appendMessage(requestConversationId, { id: crypto.randomUUID(), role: 'assistant', text: error instanceof Error ? error.message : 'Backend connection failed.' })
+    } finally {
+      setPendingConversations((current) => {
+        const next = new Set(current)
+        next.delete(requestConversationId)
+        return next
+      })
+    }
   }
 
 
@@ -97,7 +103,7 @@ export default function ChatWorkspace() {
                           <p key={index} className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-950">Recommended follow-up: {item}</p>
                         ))}
                         {message.response.aggregate_investigation.entity_results.map((report) => (
-                          <InvestigationReport key={report.request_id} report={report} trace={message.response?.trace} sessionId={message.response?.session_id} userId={message.response?.user_id} />
+                          <InvestigationReport key={report.summary.customer_id} report={report} trace={message.response?.trace} sessionId={message.response?.session_id} userId={message.response?.user_id} />
                         ))}
                       </section>
                     )}

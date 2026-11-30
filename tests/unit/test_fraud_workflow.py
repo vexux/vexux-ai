@@ -283,6 +283,45 @@ def test_comparison_plan_preserves_three_or_more_entities():
     assert task.input["customer_ids"] == ["C1001", "C1002", "C2001"]
 
 
+def test_query_planning_never_treats_other_entity_ids_as_customer_ids():
+    from core.contracts.workflow import WorkflowExecutionError
+
+    workflow, _ = make_workflow()
+
+    account_only = workflow.plan_query("Investigate account A100")
+    mixed = workflow.plan_query("Investigate C1001 and T1001")
+
+    assert account_only is not None
+    assert account_only.input["query_kind"] == "unsupported_identifier"
+    assert account_only.input["unsupported_entities"] == ["A100"]
+    with pytest.raises(WorkflowExecutionError, match="not supported customer IDs"):
+        workflow.execute(
+            account_only.input,
+            AgentContext(request_id="unsupported-query", user_id="investigator"),
+        )
+    assert mixed is not None
+    assert mixed.input["customer_ids"] == ["C1001"]
+    assert mixed.input["unsupported_entities"] == ["T1001"]
+
+
+def test_execute_rejects_unsupported_customer_identifier_format():
+    from core.contracts.workflow import WorkflowExecutionError
+
+    workflow, _ = make_workflow()
+
+    with pytest.raises(WorkflowExecutionError) as error:
+        workflow.execute(
+            {
+                "query_kind": "investigation",
+                "customer_id": "A100",
+                "customer_ids": ["A100"],
+            },
+            AgentContext(request_id="unsupported-customer", user_id="investigator"),
+        )
+
+    assert error.value.failure_category == "unsupported_identifier"
+
+
 def test_show_transactions_executes_without_calling_model():
     from apps.fraud.demo import create_demo_agent
 

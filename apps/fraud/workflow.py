@@ -29,6 +29,11 @@ from apps.fraud.domain import (
     FraudQueryResult,
     InvestigationResult,
 )
+from apps.fraud.identifiers import (
+    extract_customer_ids,
+    extract_unsupported_identifiers,
+    is_customer_id,
+)
 from apps.fraud.identity import DEFAULT_ACTOR, validate_actor
 
 
@@ -213,6 +218,17 @@ class FraudInvestigationWorkflow:
             raise PermissionError("Actor identity is not registered.") from exc
         try:
             query_kind = workflow_input.get("query_kind", "investigation")
+            if query_kind == "unsupported_identifier":
+                unsupported = workflow_input.get("unsupported_entities", [])
+                raise WorkflowExecutionError(
+                    "The request contains identifier(s) that are not supported customer IDs: "
+                    + ", ".join(str(item) for item in unsupported)
+                    + ". Customer IDs must use the C#### format.",
+                    terminal=True,
+                    retryable=False,
+                    authoritative=True,
+                    failure_category="unsupported_identifier",
+                )
             if query_kind in {"investigation", "comparison"}:
                 for resource_type, resource_name in (
                     ("knowledge_graph", "customer_graph"),
@@ -221,9 +237,18 @@ class FraudInvestigationWorkflow:
                 ):
                     self.service._authorize(actor, resource_type, resource_name)
             if query_kind == "comparison":
+                customer_ids = workflow_input["customer_ids"]
+                if any(not is_customer_id(str(item)) for item in customer_ids):
+                    raise WorkflowExecutionError(
+                        "Comparison contains an unsupported customer identifier.",
+                        terminal=True,
+                        retryable=False,
+                        authoritative=True,
+                        failure_category="unsupported_identifier",
+                    )
                 results = [
                     self.run(customer_id, actor=actor, request_id=context.request_id)
-                    for customer_id in workflow_input["customer_ids"]
+                    for customer_id in customer_ids
                 ]
                 return FraudComparisonResult(results)
             if query_kind == "investigation":
@@ -231,6 +256,15 @@ class FraudInvestigationWorkflow:
                 if not isinstance(customer_ids, list):
                     customer_ids = [workflow_input["customer_id"]]
                 customer_ids = list(dict.fromkeys(str(item).upper() for item in customer_ids if str(item).strip()))
+                unsupported = [item for item in customer_ids if not is_customer_id(item)]
+                if unsupported:
+                    raise WorkflowExecutionError(
+                        "Unsupported customer identifier format. Expected customer IDs such as C1001.",
+                        terminal=True,
+                        retryable=False,
+                        authoritative=True,
+                        failure_category="unsupported_identifier",
+                    )
                 if len(customer_ids) == 1:
                     return self.run(
                         customer_ids[0],
@@ -251,14 +285,25 @@ class FraudInvestigationWorkflow:
                             unresolved.append(customer_id)
                         else:
                             raise
+                    except RuntimeError as exc:
+                        if "Node not found:" in str(exc):
+                            unresolved.append(customer_id)
+                        else:
+                            raise
                 return FraudAggregateInvestigationResult(
                     requested_entities=customer_ids,
                     resolved_entities=[result.subject.customer_id for result in results],
                     unresolved_entities=unresolved,
                     results=results,
+                    unsupported_entities=[
+                        str(item).upper()
+                        for item in workflow_input.get("unsupported_entities", [])
+                    ],
                 )
             return self._run_resource_query(workflow_input, context)
         except PermissionError:
+            raise
+        except WorkflowExecutionError:
             raise
         except Exception as exc:
             if "Node not found:" in str(exc):
@@ -329,9 +374,26 @@ class FraudInvestigationWorkflow:
         )
 
     def plan_query(self, query: str) -> Task | Plan | None:
-        identifiers = re.findall(r"\b[A-Z]\d+\b", query, re.IGNORECASE)
-        customer_ids = list(dict.fromkeys(item.upper() for item in identifiers))
+        customer_ids = extract_customer_ids(query)
+        unsupported_ids = extract_unsupported_identifiers(query)
         normalized = query.lower()
+        has_fraud_intent = bool(re.search(
+            r"\b(investigat(?:e|ion|ing)|suspicious activity|compare|transactions?|alerts?|accounts?|connections?|relationships?)\b",
+            normalized,
+        ))
+        if not customer_ids and unsupported_ids and has_fraud_intent:
+            return Task(
+                id="task-1",
+                description="Reject unsupported entity identifiers",
+                input={
+                    "workflow": self.name,
+                    "query": query,
+                    "customer_id": unsupported_ids[0],
+                    "query_kind": "unsupported_identifier",
+                    "unsupported_entities": unsupported_ids,
+                },
+                metadata={"capability": "workflow", "workflow": self.name},
+            )
         query_kind = None
         if len(customer_ids) >= 2 and re.search(r"\bcompare\b", normalized):
             query_kind = "comparison"
@@ -397,6 +459,7 @@ class FraudInvestigationWorkflow:
                 "query": query,
                 "customer_id": customer_ids[0],
                 "customer_ids": customer_ids,
+                "unsupported_entities": unsupported_ids,
                 "query_kind": "investigation",
             },
             metadata={"capability": "workflow", "workflow": self.name},

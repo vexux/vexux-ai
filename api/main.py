@@ -30,6 +30,11 @@ from core.contracts.workflow import WorkflowExecutionError
 from apps.fraud.real import close_real_agent, create_real_agent
 from apps.fraud.data.paths import fraud_database_path
 from apps.fraud.data.sqlite_store import SQLiteFraudRepository
+from apps.fraud.domain import FraudAggregateInvestigationResult
+from apps.fraud.identifiers import (
+    extract_customer_ids as find_customer_ids,
+    extract_unsupported_identifiers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -277,13 +282,7 @@ def run_orchestrator(
 
 def _extract_customer_ids(query: str, supplied: Optional[str]) -> list[str]:
     """Extract all supported identifier-shaped entities in query order."""
-    matches = re.findall(r"\b([A-Z]\d+)\b", query, re.IGNORECASE)
-    identifiers = [item.upper() for item in matches]
-    if supplied:
-        supplied_id = supplied.strip().upper()
-        if supplied_id:
-            identifiers.insert(0, supplied_id)
-    return list(dict.fromkeys(identifiers))
+    return find_customer_ids(query, supplied)
 
 
 def _extract_customer_id(query: str, supplied: Optional[str]) -> Optional[str]:
@@ -511,6 +510,7 @@ def investigate_fraud(payload: FraudInvestigationRequest):
         emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "configuration"}))
         return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Real fraud composition is unavailable. Initialize the SQLite fraud dataset and configure the Neo4j resources.", trace=_serialize_trace(request_id), metadata={"failure_category": "configuration", "authoritative": True, "retryable": False})
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
+    unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
     customer_id = customer_ids[0] if customer_ids else None
     if customer_id is None and payload.session_id:
         session_customer_id = _session_customer_ids.get(payload.session_id)
@@ -518,76 +518,89 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             customer_ids = [session_customer_id]
             customer_id = session_customer_id
 
+    investigation_intent = re.search(
+        r"\b(investigat(?:e|ion|ing)|suspicious|customer|compare)\b",
+        payload.query,
+        re.IGNORECASE,
+    )
+    if not customer_ids and unsupported_ids and investigation_intent:
+        message = (
+            "The request contains identifier(s) that are not supported customer IDs: "
+            + ", ".join(unsupported_ids)
+            + ". Customer IDs must use the C#### format; account, transaction, alert, "
+            "device, and other identifiers are not treated as customer IDs."
+        )
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "unsupported_identifier"}))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            trace=_serialize_trace(request_id),
+            metadata={
+                "failure_category": "unsupported_identifier",
+                "unsupported_identifiers": unsupported_ids,
+                "authoritative": True,
+            },
+        )
+
     if len(customer_ids) > 1:
-        resolved = []
-        unresolved = []
-        trace_entries: list[dict[str, Any]] = []
         rag_references, rag_retrieval = _retrieve_rag_references(real_agent, payload.query)
         workflow = real_agent.workflow_registry.get("fraud_investigation")
-        for requested_id in customer_ids:
-            context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
-            try:
-                result = workflow.execute(
-                    {
-                        "workflow": "fraud_investigation",
-                        "query": payload.query,
-                        "query_kind": "investigation",
-                        "customer_id": requested_id,
-                        "customer_ids": customer_ids,
-                    },
-                    context,
-                )
-                resolved.append(result)
-            except WorkflowExecutionError as exc:
-                if exc.failure_category == "not_found":
-                    unresolved.append(requested_id)
-                else:
-                    emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": exc.failure_category}))
-                    return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id), metadata={"failure_category": exc.failure_category, "authoritative": exc.authoritative, "retryable": exc.retryable})
-            except Exception:
-                logger.exception("api.fraud.multi_entity_error", extra={"request_id": request_id, "session_id": session_id})
-                unresolved.append(requested_id)
-
+        context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
+        try:
+            aggregate_result = workflow.execute(
+                {
+                    "workflow": "fraud_investigation",
+                    "query": payload.query,
+                    "query_kind": "investigation",
+                    "customer_id": customer_id,
+                    "customer_ids": customer_ids,
+                    "unsupported_entities": unsupported_ids,
+                },
+                context,
+            )
+        except PermissionError as exc:
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "authorization"}))
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id))
+        except WorkflowExecutionError as exc:
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": exc.failure_category}))
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id), metadata={"failure_category": exc.failure_category, "authoritative": exc.authoritative, "retryable": exc.retryable})
+        if not isinstance(aggregate_result, FraudAggregateInvestigationResult):
+            logger.error(
+                "api.fraud.aggregate_contract_mismatch",
+                extra={"request_id": request_id, "result_type": type(aggregate_result).__name__},
+            )
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "workflow_contract"}))
+            return FraudInvestigationResponse(
+                request_id=request_id,
+                session_id=session_id,
+                user_id=actor,
+                success=False,
+                error="The fraud workflow returned an invalid aggregate investigation result.",
+                trace=_serialize_trace(request_id),
+                metadata={"failure_category": "workflow_contract", "authoritative": True},
+            )
         trace_entries = _serialize_trace(request_id)
-        entity_results = []
-        for result in resolved:
-            entity_results.append(_build_investigation_payload(result, request_id, rag_references, trace_entries))
-        outcome = "partial" if unresolved or any(item["summary"]["status"] == "partial" for item in entity_results) else "complete"
+        entity_results = [
+            _build_investigation_payload(item, request_id, rag_references, trace_entries)
+            for item in aggregate_result.results
+        ]
+        outcome = aggregate_result.outcome
+        narrative = aggregate_result.to_narrative()
         aggregate = {
             "outcome": outcome,
             "original_query": payload.query,
-            "requested_entities": customer_ids,
-            "resolved_entities": [item["summary"]["customer_id"] for item in entity_results],
-            "unresolved_entities": unresolved,
+            "requested_entities": aggregate_result.requested_entities,
+            "resolved_entities": aggregate_result.resolved_entities,
+            "unresolved_entities": aggregate_result.unresolved_entities,
+            "unsupported_entities": unsupported_ids,
             "entity_results": entity_results,
-            "narrative": {
-                "headline": f"Multi-customer investigation {outcome}",
-                "overview": (
-                    f"The request covered {len(customer_ids)} entities: "
-                    f"{len(entity_results)} resolved and {len(unresolved)} unresolved. "
-                    f"Overall outcome: {outcome}."
-                ),
-                "risk_explanation": "Risk classifications are deterministic and are never assigned or changed by the model.",
-                "key_observations": [
-                    {
-                        "text": f"{item['summary']['customer_id']}: {item['summary']['risk_assessment'].upper() if item['summary']['risk_assessment'] else 'UNAVAILABLE'} risk; {len(item['summary']['findings'])} finding(s)",
-                        "classification": "deterministic_signal" if item["deterministic_assessment"] else "source_availability",
-                    }
-                    for item in entity_results
-                ],
-                "rationale": [
-                    f"{item['summary']['customer_id']} resolved with status {item['summary']['status']} and {len(item['summary']['findings'])} recorded finding(s)."
-                    for item in entity_results
-                ] + ([f"Unresolved entity: {item}" for item in unresolved] if unresolved else []),
-                "recommended_follow_up": [
-                    "Review each entity's supporting tables and graph relationships separately; rerun unresolved entities after restoring the required evidence sources."
-                ],
-                "limitations": (["Some requested identifiers could not be resolved."] if unresolved else ["No unresolved identifiers were recorded."]),
-                "deterministic_assessment": outcome == "complete",
-            },
+            "narrative": narrative,
         }
         status = "partial" if outcome == "partial" else "completed"
-        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status=status, metadata={"endpoint": "fraud_investigate", "customer_ids": customer_ids, "unresolved_entities": unresolved}))
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status=status, metadata={"endpoint": "fraud_investigate", "customer_ids": customer_ids, "unresolved_entities": aggregate_result.unresolved_entities}))
         trace_entries = _serialize_trace(request_id)
         return FraudInvestigationResponse(
             request_id=request_id,
@@ -598,8 +611,8 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             rag_references=rag_references,
             rag_retrieval=rag_retrieval,
             trace=trace_entries,
-            error=("One or more requested entities were unresolved or had incomplete evidence." if outcome == "partial" else None),
-            metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": outcome, "requested_entities": customer_ids, "resolved_entities": aggregate["resolved_entities"], "unresolved_entities": unresolved, "authoritative": True},
+            error=("One or more requested entities were unresolved, unsupported, or had incomplete evidence." if outcome == "partial" else None),
+            metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": outcome, "requested_entities": aggregate_result.requested_entities, "resolved_entities": aggregate_result.resolved_entities, "unresolved_entities": aggregate_result.unresolved_entities, "unsupported_identifiers": unsupported_ids, "authoritative": True},
         )
 
     if customer_id:
@@ -675,7 +688,7 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             rag_references,
             trace,
         )
-        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=True, investigation=investigation, rag_references=rag_references, rag_retrieval=rag_retrieval, trace=trace, metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": result.status})
+        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=True, investigation=investigation, rag_references=rag_references, rag_retrieval=rag_retrieval, trace=trace, metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": result.status, "unsupported_identifiers": unsupported_ids})
 
     if re.search(r"\b(investigate|investigation|suspicious|customer)\b", payload.query, re.IGNORECASE):
         emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "missing_customer"}))

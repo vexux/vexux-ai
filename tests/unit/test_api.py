@@ -293,14 +293,27 @@ def test_fraud_investigation_endpoint_uses_registered_real_workflow(monkeypatch)
 def test_fraud_investigation_endpoint_aggregates_multiple_customers(monkeypatch):
     class StubWorkflow:
         def execute(self, workflow_input, context):
-            from apps.fraud.domain import Customer, InvestigationResult
-            customer_id = workflow_input["customer_id"]
-            return InvestigationResult(
-                subject=Customer(customer_id, f"Customer {customer_id}"),
-                findings=[f"Recorded finding for {customer_id}"],
-                risk_assessment="medium",
-                contributing_signals=["active_investigation"],
-                resources_consulted=["customer_graph", "fraud_graph", "business_db"],
+            from apps.fraud.domain import (
+                Customer,
+                FraudAggregateInvestigationResult,
+                InvestigationResult,
+            )
+            customer_ids = workflow_input["customer_ids"]
+            results = [
+                InvestigationResult(
+                    subject=Customer(customer_id, f"Customer {customer_id}"),
+                    findings=[f"Recorded finding for {customer_id}"],
+                    risk_assessment="medium",
+                    contributing_signals=["active_investigation"],
+                    resources_consulted=["customer_graph", "fraud_graph", "business_db"],
+                )
+                for customer_id in customer_ids
+            ]
+            return FraudAggregateInvestigationResult(
+                requested_entities=customer_ids,
+                resolved_entities=customer_ids,
+                unresolved_entities=[],
+                results=results,
             )
 
     class StubRegistry:
@@ -325,6 +338,382 @@ def test_fraud_investigation_endpoint_aggregates_multiple_customers(monkeypatch)
     assert body["aggregate_investigation"]["resolved_entities"] == ["C1001", "C1002", "C2001"]
     assert body["aggregate_investigation"]["unresolved_entities"] == []
     assert len(body["aggregate_investigation"]["entity_results"]) == 3
+
+
+def _make_actual_multi_entity_workflow(*, fail_graph_customer=None):
+    from decimal import Decimal
+
+    from agent.execution_manager import ExecutionManager
+    from apps.fraud.investigation import FraudInvestigationService
+    from apps.fraud.policy import FraudPolicy
+    from apps.fraud.workflow import FraudInvestigationWorkflow
+    from core.knowledge.graph_registry import KnowledgeGraphRegistry
+    from core.knowledge.inmemory_graph import InMemoryKnowledgeGraph
+    from core.knowledge.registry import KnowledgeSourceRegistry
+    from core.knowledge.resource_router import ResourceRouter
+
+    customer_ids = ("C1001", "C1002", "C2001")
+    graphs = KnowledgeGraphRegistry()
+    customer_graph = InMemoryKnowledgeGraph()
+    customer_graph.name = "customer_graph"
+    fraud_graph = InMemoryKnowledgeGraph()
+    fraud_graph.name = "fraud_graph"
+    for customer_id in customer_ids:
+        customer_graph.add_node(
+            customer_id,
+            label="Customer",
+            properties={"name": f"Customer {customer_id}"},
+        )
+        fraud_graph.add_node(customer_id, label="Customer")
+    graphs.register(customer_graph)
+    graphs.register(fraud_graph)
+
+    original_get_neighbors = fraud_graph.get_neighbors
+
+    def get_neighbors(node_id, direction="both"):
+        if node_id == fail_graph_customer:
+            raise RuntimeError("Neo4j graph unavailable")
+        return original_get_neighbors(node_id, direction=direction)
+
+    fraud_graph.get_neighbors = get_neighbors
+
+    class CustomerScopedSource:
+        name = "business_db"
+        description = "Customer-scoped test business database"
+        capabilities = ["structured_query"]
+
+        def retrieve(self, query, k=None, parameters=None):
+            _ = (k, query)
+            customer_id = parameters[0]
+            suffix = customer_id[1:]
+            transactions = [
+                {
+                    "transaction_id": f"T{suffix}01",
+                    "customer_id": customer_id,
+                    "amount": Decimal("1200") if customer_id != "C1002" else Decimal("25"),
+                    "status": "approved",
+                },
+                *(
+                    [{
+                        "transaction_id": f"T{suffix}02",
+                        "customer_id": customer_id,
+                        "amount": Decimal("1100"),
+                        "status": "approved",
+                    }]
+                    if customer_id != "C1002"
+                    else []
+                ),
+            ]
+            if "FROM transactions" in query:
+                return transactions
+            if "FROM fraud_alerts" in query:
+                return []
+            if "FROM investigations" in query:
+                return []
+            raise AssertionError(f"Unexpected query: {query}")
+
+    sources = KnowledgeSourceRegistry()
+    sources.register(CustomerScopedSource())
+    policy = FraudPolicy()
+    manager = ExecutionManager(
+        knowledge_source_registry=sources,
+        knowledge_graph_registry=graphs,
+        policy=policy,
+    )
+    service = FraudInvestigationService(
+        graphs,
+        sources,
+        policy,
+        fail_closed_graph_evidence=fail_graph_customer is not None,
+    )
+    return FraudInvestigationWorkflow(
+        service,
+        manager,
+        ResourceRouter(sources, graphs),
+    )
+
+
+@pytest.mark.parametrize(
+    ("query", "requested", "expected_run_count"),
+    [
+        ("Investigate C1001 and C1002", ["C1001", "C1002"], 2),
+        ("Investigate C1001, C1002, and C2001", ["C1001", "C1002", "C2001"], 3),
+    ],
+)
+def test_api_multi_entity_uses_actual_workflow_once_and_preserves_entity_evidence(
+    monkeypatch, query, requested, expected_run_count
+):
+    from apps.fraud.workflow import FraudInvestigationWorkflow
+
+    workflow = _make_actual_multi_entity_workflow()
+    run_calls = []
+    execute_calls = []
+    original_run = workflow.run
+    original_execute = workflow.execute
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    def counted_execute(workflow_input, context):
+        execute_calls.append(list(workflow_input["customer_ids"]))
+        return original_execute(workflow_input, context)
+
+    workflow.run = counted_run
+    workflow.execute = counted_execute
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": query, "session_id": f"actual-multi-{expected_run_count}", "user_id": "investigator"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    aggregate = body["aggregate_investigation"]
+    assert aggregate["requested_entities"] == requested
+    assert aggregate["resolved_entities"] == requested
+    assert aggregate["unresolved_entities"] == []
+    assert len(aggregate["entity_results"]) == expected_run_count
+    assert execute_calls == [requested]
+    assert len(run_calls) == expected_run_count
+    assert run_calls == requested
+    assert [item["summary"]["customer_id"] for item in aggregate["entity_results"]] == requested
+    for entity_report in aggregate["entity_results"]:
+        entity_id = entity_report["summary"]["customer_id"]
+        rows = entity_report["sqlite"]["transactions"]
+        assert rows
+        assert {row["customer_id"] for row in rows} == {entity_id}
+        assert entity_report["summary"]["customer_id"] == entity_id
+
+
+def test_actual_workflow_marks_missing_entity_unresolved_without_contamination(monkeypatch):
+    workflow = _make_actual_multi_entity_workflow()
+    run_calls = []
+    original_run = workflow.run
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001 and C9999", "session_id": "actual-missing", "user_id": "investigator"},
+    )
+
+    body = response.json()
+    aggregate = body["aggregate_investigation"]
+    assert body["success"] is False
+    assert aggregate["requested_entities"] == ["C1001", "C9999"]
+    assert aggregate["resolved_entities"] == ["C1001"]
+    assert aggregate["unresolved_entities"] == ["C9999"]
+    assert [item["summary"]["customer_id"] for item in aggregate["entity_results"]] == ["C1001"]
+    assert {row["customer_id"] for row in aggregate["entity_results"][0]["sqlite"]["transactions"]} == {"C1001"}
+    assert run_calls == ["C1001", "C9999"]
+
+
+def test_actual_workflow_preserves_single_customer_api_contract(monkeypatch):
+    workflow = _make_actual_multi_entity_workflow()
+    run_calls = []
+    original_run = workflow.run
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001", "session_id": "actual-single", "user_id": "investigator"},
+    )
+
+    body = response.json()
+    assert body["success"] is True
+    assert body["aggregate_investigation"] is None
+    assert body["investigation"]["summary"]["customer_id"] == "C1001"
+    assert run_calls == ["C1001"]
+
+
+def test_actual_workflow_keeps_graph_failure_partial_in_multi_entity_api(monkeypatch):
+    workflow = _make_actual_multi_entity_workflow(fail_graph_customer="C1002")
+    run_calls = []
+    original_run = workflow.run
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001 and C1002", "session_id": "actual-partial", "user_id": "investigator"},
+    )
+
+    body = response.json()
+    aggregate = body["aggregate_investigation"]
+    partial = next(item for item in aggregate["entity_results"] if item["summary"]["customer_id"] == "C1002")
+    assert body["success"] is False
+    assert aggregate["outcome"] == "partial"
+    assert partial["summary"]["status"] == "partial"
+    assert partial["summary"]["risk_assessment"] is None
+    assert partial["deterministic_assessment"] is False
+    assert partial["summary"]["evidence_availability"]["sqlite"] == "available"
+    assert partial["summary"]["evidence_availability"]["neo4j"]["fraud_graph"] == "unavailable"
+    assert run_calls == ["C1001", "C1002"]
+
+
+def test_api_rejects_non_customer_identifier_instead_of_investigating_it(monkeypatch):
+    class RealAgent:
+        workflow_registry = object()
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate account A100", "session_id": "unsupported-id", "user_id": "investigator"},
+    )
+
+    body = response.json()
+    assert body["success"] is False
+    assert body["metadata"]["failure_category"] == "unsupported_identifier"
+    assert body["metadata"]["unsupported_identifiers"] == ["A100"]
+    assert "C####" in body["error"]
+
+
+def test_rag_api_transparency_copies_actual_retrieval_fields():
+    import numpy as np
+
+    from api.main import _retrieve_rag_references
+    from rag.retriever import Retriever
+    from rag.vectorstore import VectorStore
+
+    class Embedder:
+        def encode(self, _query):
+            return np.array([1.0, 0.0], dtype=np.float32)
+
+    store = VectorStore(2)
+    store.add(
+        np.array([[1.0, 0.0]], dtype=np.float32),
+        [{
+            "content": "The original policy chunk excerpt.",
+            "source": "policies/fraud.md",
+            "document_name": "fraud",
+            "document_title": "Fraud Policy",
+            "title": "Alert handling",
+            "chunk_index": 3,
+        }],
+    )
+    retriever = Retriever(store, Embedder())
+
+    class SourceRegistry:
+        def get(self, name):
+            assert name == "rag"
+            return retriever
+
+    class Planner:
+        knowledge_source_registry = SourceRegistry()
+
+    class RealAgent:
+        planner = Planner()
+
+    references, status = _retrieve_rag_references(RealAgent(), "Explain policy")
+
+    assert status["status"] == "retrieved"
+    assert status["returned_count"] == 1
+    assert references == [{
+        "source": "policies/fraud.md",
+        "document_name": "fraud",
+        "section_title": "Alert handling",
+        "chunk_index": 3,
+        "score": 1.0,
+        "excerpt": "The original policy chunk excerpt.",
+    }]
+
+
+def test_rag_api_distinguishes_empty_results_from_retrieval_errors():
+    from api.main import _retrieve_rag_references
+
+    class Empty:
+        last_retrieval_diagnostics = {"candidate_count": 1, "filtered_count": 1}
+
+        def retrieve(self, _query, k):
+            assert k == 3
+            return []
+
+    class Failed:
+        def retrieve(self, _query, k):
+            raise RuntimeError("private source path should not be exposed")
+
+    class Registry:
+        source = Empty()
+
+        def get(self, _name):
+            return self.source
+
+    class Planner:
+        knowledge_source_registry = Registry()
+
+    class RealAgent:
+        planner = Planner()
+
+    empty_agent = RealAgent()
+    empty_references, empty_status = _retrieve_rag_references(empty_agent, "Explain policy")
+    assert empty_references == []
+    assert empty_status["status"] == "no_results"
+    assert empty_status["filtered_count"] == 1
+
+    empty_agent.planner.knowledge_source_registry.source = Failed()
+    failed_references, failed_status = _retrieve_rag_references(empty_agent, "Explain policy")
+    assert failed_references == []
+    assert failed_status["status"] == "error"
+    assert failed_status["error"] == "RuntimeError"
 
 
 def test_fraud_investigation_endpoint_reports_partial_graph_evidence(monkeypatch):

@@ -2157,3 +2157,119 @@ Limitations and manual checks still required
   existing workflow/API test fixtures and mocks; no live databases were used.
 - No dependencies were installed, no model weights were downloaded, no database
   or existing source data was overwritten, and no commit or push was performed.
+
+Vexux-AI Phase 2.5.1: Acceptance Corrections
+===========================================
+Date: 2026-12-01
+Branch: `prod`
+
+Root causes and corrections
+---------------------------
+- The API previously owned a per-ID loop while passing the full ID list into
+  each workflow call. The workflow therefore returned an aggregate where the
+  API expected one `InvestigationResult`; additionally, the workflow could run
+  each requested customer multiple times. Ownership is now singular: the API
+  calls `FraudInvestigationWorkflow.execute()` once with the complete customer
+  list, and the workflow owns the per-customer execution loop.
+- The API explicitly requires `FraudAggregateInvestigationResult` for a
+  multi-customer request. It serializes each member of `results` separately
+  through `_build_investigation_payload()` and constructs the aggregate
+  narrative from those actual results. It no longer passes the aggregate
+  object to the single-result serializer. Unexpected result types return an
+  explicit workflow-contract failure.
+- The workflow retains requested, resolved, and unresolved IDs. Missing
+  customer nodes are recorded unresolved while other customers' results remain
+  available. Partial graph results stay partial with null risk assessment.
+  Existing single-customer requests continue through the original response
+  contract.
+- Customer identifiers now use the repository's supported `C####` format.
+  Identifier extraction is query-ordered and deduplicated; recognized
+  non-customer identifiers are not selected as customers. Unsupported-only
+  investigation requests receive an explicit unsupported-identifier response;
+  mixed requests retain unsupported IDs in metadata/aggregate limitations.
+- Conversation messages now live only in the application-level provider;
+  `ChatWorkspace` no longer duplicates active messages in local component state.
+  Append operations take an explicit conversation ID. A late async response is
+  appended to the conversation that started the request, and pending state is
+  tracked per conversation, so creating or switching to a new conversation
+  cannot redirect the response.
+- Extracted pure conversation state transitions are exercised using Node's
+  built-in test runner. Existing storage bounds and graceful `localStorage`
+  failure behavior remain.
+- RAG contract verification found no production mismatch: `Retriever` returns
+  `document`, source/document/section/chunk metadata, and the FAISS similarity
+  `score`; `_retrieve_rag_references()` maps the actual chunk text to `excerpt`.
+  The API exposes errors separately from empty retrievals. Scores are surfaced
+  only when numeric; no metadata is fabricated. A test exercises the real
+  `VectorStore` and `Retriever` path. Policy excerpts remain labeled as RAG
+  reference material, not customer evidence.
+
+Files changed
+-------------
+- `api/main.py`: single workflow invocation, explicit aggregate response
+  handling, unsupported-ID response and RAG contract coverage.
+- `apps/fraud/domain.py`: narrative derived from individual aggregate results,
+  including unresolved/unsupported entities and per-entity deterministic
+  outcomes.
+- `apps/fraud/identifiers.py` (new): shared customer ID format and extraction.
+- `apps/fraud/workflow.py`: one owner for multi-entity execution, supported ID
+  validation, missing-entity handling and all-ID planning.
+- `frontend/src/conversationState.ts` (new): testable conversation state
+  creation, append and restoration logic.
+- `frontend/src/conversations.tsx`: provider now uses explicit per-ID append
+  operations and extracted persistence state helpers.
+- `frontend/src/components/ChatWorkspace.tsx`: renders provider-owned messages
+  and writes asynchronous responses to the originating conversation.
+- `frontend/tests/conversationState.test.cjs` (new): switching, late response,
+  new conversation and refresh-restoration coverage.
+- `tests/unit/test_api.py`: actual workflow/API integration with registered
+  in-memory test graphs and customer-scoped test source, execution counts,
+  evidence isolation, missing entities, partial graph availability, single
+  customer compatibility, unsupported IDs and real retriever output.
+- `tests/unit/test_fraud_workflow.py`: supported/unsupported ID planning and
+  execution validation.
+- `VEXUX_AUDIT_REPORT.txt`: this correction record.
+
+Validation actually run
+-----------------------
+- Relevant API/workflow command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_api.py tests\unit\test_fraud_workflow.py -q`
+  Result: **56 passed, 616 warnings** in 19.35 seconds.
+- Full focused backend regression command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_api.py tests\unit\test_fraud_workflow.py tests\unit\test_fraud_investigation.py tests\unit\test_fraud_real_composition.py tests\unit\test_fraud_presentation_and_failure.py tests\unit\test_dashboard.py tests\unit\test_fraud_rag.py -q`
+  Result: **118 passed, 676 warnings** in 24.87 seconds.
+- Actual-workflow integration tests invoke the real
+  `FraudInvestigationWorkflow.execute()` with test-registered resource
+  implementations. Tests assert exactly two `run()` calls for two IDs and
+  exactly three for three IDs, plus exactly one top-level `execute()` call.
+  They also verify per-customer SQLite evidence attribution, unresolved
+  identifiers, partial Neo4j status/no risk score, and the single-customer API
+  response. These are integration tests against the actual workflow code with
+  test resources, not against live production databases.
+- Frontend state command (from `frontend/`):
+  `node --test tests\conversationState.test.cjs`
+  Result: **3 passed, 0 failed**.
+- Frontend build command (from `frontend/`): `npm run build`
+  Result: **passed**; TypeScript build and Vite production build completed.
+- Python compilation:
+  `.\.venv\Scripts\python.exe -m compileall -q api apps agent rag core tests\unit`
+  Result: **passed**.
+- Pylance diagnostics for modified `api/main.py`, `apps/fraud/workflow.py`,
+  `apps/fraud/domain.py`, and `apps/fraud/identifiers.py`: **no errors**.
+  Existing unused-symbol/deprecation warnings were not changed.
+- `git diff --check`: **passed**.
+- Warnings are existing `datetime.utcnow()` audit timestamp deprecations and
+  test-framework deprecations; no test failed due to those warnings.
+
+Remaining limitations
+---------------------
+- Conversation switching and late-response assignment were tested through the
+  pure state transition module; no browser automation or manual browser
+  interaction was performed. Browser refresh persistence therefore remains
+  unverified in a live browser, while serialization/restoration logic is unit
+  tested.
+- Workflow integration uses registered test graph/source resources. No live
+  SQLite or Neo4j customer database was queried; no production provider or
+  model inference was run.
+- No dependencies were installed, no database was reset/regenerated, and no
+  commit or push was performed.

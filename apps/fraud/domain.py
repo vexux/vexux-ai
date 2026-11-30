@@ -492,10 +492,11 @@ class FraudAggregateInvestigationResult:
     resolved_entities: list[str]
     unresolved_entities: list[str]
     results: list[InvestigationResult]
+    unsupported_entities: list[str] = field(default_factory=list)
 
     @property
     def outcome(self) -> str:
-        if self.unresolved_entities:
+        if self.unresolved_entities or self.unsupported_entities:
             return "partial"
         if any(result.status == "partial" for result in self.results):
             return "partial"
@@ -517,8 +518,84 @@ class FraudAggregateInvestigationResult:
                 f"{result.subject.customer_id}: {result.status.upper()}, "
                 f"risk={risk}; findings={len(result.findings)}"
             )
+        if self.unsupported_entities:
+            lines.append(
+                "Not treated as customer IDs: "
+                + ", ".join(self.unsupported_entities)
+            )
         text = "\n".join(lines)
         return " ".join(text.split()) if one_line else text
+
+    def to_narrative(self) -> dict[str, Any]:
+        """Summarize only recorded per-entity results and identifiers."""
+        risk_counts = {
+            risk: sum(result.risk_assessment == risk for result in self.results)
+            for risk in ("high", "medium", "low")
+        }
+        observations = []
+        rationale = []
+        for result in self.results:
+            customer_id = result.subject.customer_id
+            risk = result.risk_assessment.upper() if result.risk_assessment else "UNAVAILABLE"
+            for finding in result.findings:
+                details = result.finding_details.get(finding, {})
+                observations.append({
+                    "entity_id": customer_id,
+                    "text": finding,
+                    "classification": details.get("classification", "unclassified"),
+                })
+            rationale.append(
+                f"{customer_id}: {result.status}; deterministic risk "
+                f"{risk}; {len(result.findings)} recorded finding(s)."
+            )
+        if self.unresolved_entities:
+            rationale.extend(
+                f"{customer_id}: no authoritative customer record was resolved."
+                for customer_id in self.unresolved_entities
+            )
+        limitations = []
+        if self.unresolved_entities:
+            limitations.append(
+                "One or more requested customer IDs could not be resolved."
+            )
+        if any(result.status == "partial" for result in self.results):
+            limitations.append(
+                "At least one entity has incomplete evidence and no final risk classification."
+            )
+        if self.unsupported_entities:
+            limitations.append(
+                "Identifier(s) not matching the supported customer-ID format were not investigated as customers: "
+                + ", ".join(self.unsupported_entities)
+                + "."
+            )
+        if not limitations:
+            limitations.append("No additional limitations were recorded.")
+
+        outcome = self.outcome
+        return {
+            "headline": f"Multi-customer investigation {outcome}",
+            "overview": (
+                f"Requested {len(self.requested_entities)} customer(s); "
+                f"{len(self.resolved_entities)} resolved and "
+                f"{len(self.unresolved_entities)} unresolved. "
+                f"Recorded deterministic risk counts: {risk_counts['high']} high, "
+                f"{risk_counts['medium']} medium, {risk_counts['low']} low."
+            ),
+            "risk_explanation": (
+                "Each risk classification was produced by the deterministic "
+                "investigation rules; the model does not assign or change risk."
+            ),
+            "key_observations": observations,
+            "rationale": rationale,
+            "recommended_follow_up": [
+                "Review each entity's attributed operational and graph evidence separately."
+            ],
+            "limitations": limitations,
+            "deterministic_assessment": (
+                outcome == "complete"
+                and all(result.risk_assessment is not None for result in self.results)
+            ),
+        }
 
 
 @dataclass
