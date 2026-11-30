@@ -278,6 +278,8 @@ def test_fraud_investigation_endpoint_uses_registered_real_workflow(monkeypatch)
         assert body["session_id"] == "session-fraud"
         assert body["investigation"]["summary"]["customer_id"] == "C1001"
         assert body["investigation"]["summary"]["risk_assessment"] == "high"
+        assert body["investigation"]["deterministic_assessment"] is True
+        assert body["investigation"]["narrative"]["deterministic_assessment"] is True
         assert body["metadata"]["workflow"] == "fraud_investigation"
     finally:
         app.dependency_overrides.clear()
@@ -330,6 +332,11 @@ def test_fraud_investigation_endpoint_reports_partial_graph_evidence(monkeypatch
         assert body["success"] is False
         assert body["investigation"]["summary"]["status"] == "partial"
         assert body["investigation"]["summary"]["risk_assessment"] is None
+        assert body["investigation"]["deterministic_assessment"] is False
+        assert body["investigation"]["narrative"]["deterministic_assessment"] is False
+        assert "fraud_graph evidence is unavailable" in " ".join(
+            body["investigation"]["narrative"]["limitations"]
+        )
         assert body["investigation"]["summary"]["evidence_availability"]["sqlite"] == "available"
         assert body["investigation"]["summary"]["evidence_availability"]["neo4j"]["fraud_graph"] == "unavailable"
         assert "fraud_graph" in body["error"]
@@ -363,6 +370,40 @@ def test_fraud_payload_adds_sqlite_evidence_and_keeps_mysql_compatibility():
         "investigation_records": [],
     }
     assert payload["mysql"] == payload["sqlite"]
+
+
+def test_investigation_payload_exposes_only_recorded_sanitized_activity_fields():
+    from apps.fraud.domain import Customer, InvestigationResult
+    import api.main as main_module
+
+    result = InvestigationResult(Customer("C1001"), risk_assessment="low")
+    payload = main_module._build_investigation_payload(
+        result,
+        "request-activity",
+        trace=[
+            {
+                "event_type": "step_execution",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "status": "completed",
+                "task_id": "transactions",
+                "resource_name": "business_db",
+                "duration_ms": 12.5,
+                "metadata": {"password": "[REDACTED]", "raw_content": "must not be copied"},
+            },
+            {"metadata": {"event_type": "fabricated"}},
+        ],
+    )
+
+    assert payload["activity"] == [{
+        "event_type": "step_execution",
+        "stage": "Step execution",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "status": "completed",
+        "task_id": "transactions",
+        "resource_name": "business_db",
+        "duration_ms": 12.5,
+    }]
+    assert "raw_content" not in str(payload["activity"])
 
 
 def test_missing_customer_id_is_rejected_for_investigation(monkeypatch):

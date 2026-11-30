@@ -1825,3 +1825,52 @@ Limitations and changed files
   `tests/unit/test_fraud_rag.py`, and `tests/unit/test_llama_cpp_provider.py`.
 - This report entry is being added separately; no dependencies were installed,
   no model files were changed, and no commit or push was made.
+
+Evidence-led investigation report interface - Phase 1
+=====================================================
+
+Implementation
+--------------
+- Added a deterministic narrative projection to `InvestigationResult`, based
+  only on recorded investigation status, risk, findings, signals, evidence
+  provenance, and source availability. It does not make an LLM call.
+- Partial results explicitly have no final risk classification; their
+  unavailable source states and rerun guidance remain visible. Shared-device
+  relationships are described as investigative leads, not proof of fraud.
+- The API now includes the narrative and a compact activity timeline projected
+  from the existing request-correlated, sanitized audit events. The projection
+  copies only recorded event fields; it does not invent workflow stages.
+- Reworked the report UI with concise, detailed, and technical display modes.
+  Detailed/technical views expose operational records, graph relationships,
+  source provenance, policy references kept separate from customer evidence,
+  and (technical mode only) the audit timeline and execution metadata.
+- Added responsive sidebar navigation and keyboard focus styling for evidence
+  disclosures. Display-mode changes are presentation-only and do not rerun
+  the investigation.
+
+Validation actually run
+-----------------------
+- `.\.venv\Scripts\python.exe -m pytest tests\unit\test_fraud_investigation.py tests\unit\test_api.py -q`
+  Result: **25 passed, 24 warnings**. New coverage checks complete and partial
+  narratives, separate SQLite/Neo4j availability, evidence attribution,
+  shared-device qualifications, partial API assessment semantics, and that
+  timeline projection copies only allowed fields from recorded events.
+- `npm run build` in `frontend/`: **passed** (`tsc -b` and Vite production
+  build).
+- `git diff --check`: **passed**.
+- The test warnings are existing `datetime.utcnow()` deprecations in audit
+  timestamp code; they were not changed.
+
+Limitations and changed files
+-----------------------------
+- No browser-based visual test or live backend/database run was performed.
+  Backend tests use existing test fixtures/mocks; the UI build verifies
+  TypeScript and production bundling, not runtime rendering.
+- Changed files: `api/main.py`, `apps/fraud/domain.py`,
+  `frontend/src/components/ChatWorkspace.tsx`,
+  `frontend/src/components/EvidencePanel.tsx`,
+  `frontend/src/components/InvestigationReport.tsx`,
+  `frontend/src/components/Sidebar.tsx`, `frontend/src/types.ts`,
+  `tests/unit/test_api.py`, `tests/unit/test_fraud_investigation.py`, and
+  `VEXUX_AUDIT_REPORT.txt`.
+- No dependencies were installed. No commit or push was performed.

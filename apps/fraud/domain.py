@@ -168,6 +168,7 @@ class InvestigationResult:
             "status": self.status,
             "evidence_availability": dict(self.evidence_availability),
             "unavailable_resources": list(self.unavailable_resources),
+            "narrative": self.to_narrative(),
             "contributing_signals": list(self.contributing_signals),
             "resources_consulted": list(self.resources_consulted),
             "metadata": dict(self.metadata),
@@ -180,6 +181,163 @@ class InvestigationResult:
                 }
                 for item in self.supporting_evidence.items
             ],
+        }
+
+    def to_narrative(self) -> dict[str, Any]:
+        """Build a concise report narrative solely from recorded result fields."""
+        complete_assessment = (
+            self.status == "complete" and self.risk_assessment is not None
+        )
+        if complete_assessment:
+            headline = (
+                f"{self.subject.customer_id} investigation completed - "
+                f"{self.risk_assessment.upper()} risk"
+            )
+            risk_explanation = (
+                f"The deterministic investigation workflow classified this case "
+                f"as {self.risk_assessment.upper()}."
+            )
+        else:
+            headline = f"{self.subject.customer_id} investigation is partial"
+            risk_explanation = (
+                "No deterministic risk classification is available because "
+                "required evidence is incomplete."
+            )
+
+        signal_labels = {
+            "open_high_severity_alerts": "Open high-severity alerts",
+            "elevated_transaction_activity": "Elevated transaction activity",
+            "shared_device_relationship": "Shared-device relationship",
+            "active_investigation": "An associated investigation record",
+        }
+        signal_descriptions = [
+            signal_labels.get(signal, signal.replace("_", " ").capitalize())
+            for signal in self.contributing_signals
+        ]
+        if complete_assessment and signal_descriptions:
+            risk_explanation += (
+                " Recorded contributing signals: "
+                + ", ".join(signal_descriptions)
+                + "."
+            )
+        elif complete_assessment:
+            risk_explanation += " No contributing signals were recorded."
+
+        key_observations = []
+        signal_evidence_steps = {
+            "open_high_severity_alerts": {"alerts"},
+            "elevated_transaction_activity": {"transactions"},
+            "shared_device_relationship": {"fraud_context", "related_entities"},
+            "active_investigation": {"investigations"},
+        }
+        for index, finding in enumerate(self.findings):
+            signal = (
+                self.contributing_signals[index]
+                if index < len(self.contributing_signals)
+                else None
+            )
+            matching_steps = signal_evidence_steps.get(signal, set())
+            evidence_sources = list(dict.fromkeys(
+                item.source
+                for item in self.supporting_evidence.items
+                if item.metadata.get("step_id") in matching_steps
+            ))
+            observation = {
+                "text": finding,
+                "classification": "observed",
+            }
+            if evidence_sources:
+                observation["evidence_sources"] = evidence_sources
+            if signal == "shared_device_relationship":
+                observation["interpretation"] = (
+                    "A shared-device relationship is an investigative lead, "
+                    "not proof of fraud."
+                )
+            key_observations.append(observation)
+
+        limitations = []
+        sqlite_status = self.evidence_availability.get("sqlite", "unknown")
+        if sqlite_status != "available":
+            limitations.append(f"SQLite evidence is {sqlite_status}.")
+        neo4j_status = self.evidence_availability.get("neo4j", {})
+        if isinstance(neo4j_status, dict):
+            for resource, status in sorted(neo4j_status.items()):
+                if status in {"unavailable", "partial", "not_checked", "unknown"}:
+                    limitations.append(f"{resource} evidence is {status}.")
+        if self.status == "partial" and not limitations:
+            limitations.append(
+                "The workflow marked this investigation partial; the reason "
+                "was not included in the availability details."
+            )
+        if not limitations:
+            limitations.append("No additional limitations were recorded by the workflow.")
+
+        recommended_follow_up = []
+        unavailable = list(dict.fromkeys(
+            self.unavailable_resources
+            + [
+                resource
+                for resource, status in neo4j_status.items()
+                if isinstance(neo4j_status, dict)
+                and status in {"unavailable", "not_checked"}
+            ]
+        )) if isinstance(neo4j_status, dict) else list(self.unavailable_resources)
+        if sqlite_status != "available":
+            unavailable.append("SQLite")
+        if unavailable:
+            recommended_follow_up.append(
+                "Restore or verify the unavailable evidence source(s) and rerun "
+                "the investigation before relying on a final assessment: "
+                + ", ".join(dict.fromkeys(unavailable))
+                + "."
+            )
+        elif self.findings:
+            recommended_follow_up.append(
+                "Review the supporting source records and associated findings "
+                "before taking action."
+            )
+        else:
+            recommended_follow_up.append(
+                "No follow-up action was proposed by the deterministic workflow."
+            )
+
+        overview = (
+            f"Investigation status: {self.status}. "
+            + (
+                f"Deterministic risk classification: {self.risk_assessment.upper()}."
+                if complete_assessment
+                else "Deterministic risk classification: unavailable."
+            )
+        )
+        rationale = [
+            f"The investigation request was scoped to customer {self.subject.customer_id}."
+        ]
+        rationale.extend(
+            f"Workflow-recorded finding: {finding}"
+            for finding in self.findings
+        )
+        if not self.findings:
+            rationale.append("The workflow returned no findings.")
+        if "shared_device_relationship" in self.contributing_signals:
+            rationale.append(
+                "A shared device indicates a relationship to review; it does "
+                "not establish that either customer committed fraud."
+            )
+        if not complete_assessment:
+            rationale.append(
+                "The workflow did not produce a final classification because "
+                "required evidence was incomplete."
+            )
+
+        return {
+            "headline": headline,
+            "overview": overview,
+            "risk_explanation": risk_explanation,
+            "key_observations": key_observations,
+            "rationale": rationale,
+            "recommended_follow_up": recommended_follow_up,
+            "limitations": limitations,
+            "deterministic_assessment": complete_assessment,
         }
 
     def to_user_text(self, *, one_line: bool = False) -> str:

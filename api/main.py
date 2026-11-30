@@ -237,7 +237,40 @@ def _parse_evidence_content(content: str) -> Any:
             return None
 
 
-def _build_investigation_payload(result, request_id: str, rag_references: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def _investigation_activity(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project sanitized audit events into a compact, evidence-backed timeline."""
+    activity = []
+    for event in trace:
+        if not isinstance(event, dict):
+            continue
+        event_type = event.get("event_type")
+        if not isinstance(event_type, str) or not event_type:
+            continue
+        item = {
+            "event_type": event_type,
+            "stage": event_type.replace("_", " ").replace(".", " ").capitalize(),
+        }
+        for field in (
+            "timestamp",
+            "status",
+            "task_id",
+            "resource_name",
+            "action",
+            "duration_ms",
+        ):
+            value = event.get(field)
+            if value is not None:
+                item[field] = value
+        activity.append(item)
+    return activity
+
+
+def _build_investigation_payload(
+    result,
+    request_id: str,
+    rag_references: list[dict[str, Any]] | None = None,
+    trace: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     payload = result.as_dict()
     evidence_items = payload.pop("evidence", [])
     transactions: list[dict[str, Any]] = []
@@ -293,6 +326,7 @@ def _build_investigation_payload(result, request_id: str, rag_references: list[d
             "status": payload["status"],
             "evidence_availability": payload["evidence_availability"],
             "unavailable_resources": payload["unavailable_resources"],
+            "narrative": payload["narrative"],
             "findings": payload["findings"],
             "contributing_signals": payload["contributing_signals"],
             "resources_consulted": payload["resources_consulted"],
@@ -305,9 +339,14 @@ def _build_investigation_payload(result, request_id: str, rag_references: list[d
             "relationships": graph_relationships,
         },
         "rag_references": rag_references or [],
+        "narrative": payload["narrative"],
         "evidence": evidence_items,
-        "deterministic_assessment": True,
+        "deterministic_assessment": (
+            payload["status"] == "complete"
+            and payload["risk_assessment"] is not None
+        ),
         "request_id": request_id,
+        "activity": _investigation_activity(trace or []),
     }
 
 
@@ -398,8 +437,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Fraud investigation could not be completed because the required fraud data source is unavailable.", trace=_serialize_trace(request_id), metadata={"failure_category": "infrastructure", "authoritative": True, "retryable": False})
 
         rag_references = _retrieve_rag_references(real_agent, payload.query)
-        investigation = _build_investigation_payload(result, request_id, rag_references)
         trace = _serialize_trace(request_id)
+        investigation = _build_investigation_payload(
+            result,
+            request_id,
+            rag_references,
+            trace,
+        )
         if result.status == "partial":
             failed_resources = result.unavailable_resources
             error = (

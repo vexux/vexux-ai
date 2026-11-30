@@ -6,6 +6,7 @@ from apps.fraud.domain import Customer, InvestigationResult, Transaction
 from apps.fraud.investigation import FraudInvestigationService
 from apps.fraud.identity import DEFAULT_ACTOR
 from apps.fraud.policy import FraudPolicy
+from core.contracts.evidence import Evidence, EvidenceSet
 from core.knowledge.graph_registry import KnowledgeGraphRegistry
 from core.knowledge.inmemory_graph import InMemoryKnowledgeGraph
 from core.knowledge.registry import KnowledgeSourceRegistry
@@ -71,6 +72,96 @@ def test_domain_entity_validation_and_result_contract():
         Transaction("T1", "C1001", -1, "approved")
     result = InvestigationResult(Customer("C1001"), risk_assessment="medium")
     assert result.as_dict()["subject"]["customer_id"] == "C1001"
+
+
+def test_complete_narrative_uses_only_recorded_facts_and_qualifies_shared_device():
+    evidence = EvidenceSet(items=[
+        Evidence("fraud_graph", '{"relationship":"SHARES_DEVICE_WITH"}', "graph_relationship", {"step_id": "fraud_context"}),
+        Evidence("business_db", '{"alert_id":"A1"}', "structured_data", {"step_id": "alerts"}),
+    ])
+    result = InvestigationResult(
+        Customer("C1001", "Alice"),
+        findings=[
+            "1 open high-severity fraud alert is associated with the customer.",
+            "The customer is connected to another customer through a shared device.",
+        ],
+        risk_assessment="high",
+        supporting_evidence=evidence,
+        contributing_signals=[
+            "open_high_severity_alerts",
+            "shared_device_relationship",
+        ],
+    )
+
+    narrative = result.as_dict()["narrative"]
+
+    assert narrative["deterministic_assessment"] is True
+    assert narrative["headline"] == "C1001 investigation completed - HIGH risk"
+    assert narrative["risk_explanation"].startswith(
+        "The deterministic investigation workflow classified this case as HIGH."
+    )
+    assert narrative["key_observations"][0]["evidence_sources"] == ["business_db"]
+    assert narrative["key_observations"][1]["evidence_sources"] == ["fraud_graph"]
+    assert "not proof of fraud" in narrative["key_observations"][1]["interpretation"]
+    assert narrative["recommended_follow_up"]
+
+
+@pytest.mark.parametrize(
+    ("sqlite_state", "graph_state", "expected_limitation"),
+    [
+        ("available", "unavailable", "customer_graph evidence is unavailable."),
+        ("unavailable", "available", "SQLite evidence is unavailable."),
+    ],
+)
+def test_partial_narrative_omits_risk_and_reports_missing_source(
+    sqlite_state, graph_state, expected_limitation
+):
+    result = InvestigationResult(
+        Customer("C1001"),
+        findings=["Investigation evidence is incomplete."],
+        risk_assessment=None,
+        status="partial",
+        evidence_availability={
+            "sqlite": sqlite_state,
+            "neo4j": {
+                "customer_graph": graph_state,
+                "fraud_graph": graph_state,
+            },
+        },
+        unavailable_resources=(
+            ["customer_graph"] if graph_state == "unavailable" else []
+        ),
+    )
+
+    narrative = result.to_narrative()
+
+    assert narrative["deterministic_assessment"] is False
+    assert "partial" in narrative["headline"]
+    assert narrative["risk_explanation"] == (
+        "No deterministic risk classification is available because required "
+        "evidence is incomplete."
+    )
+    assert any(expected_limitation in item for item in narrative["limitations"])
+    assert narrative["recommended_follow_up"]
+
+
+def test_narrative_handles_empty_findings_without_inventing_customer_observations():
+    result = InvestigationResult(
+        Customer("C1001"),
+        findings=[],
+        contributing_signals=[],
+        risk_assessment="low",
+    )
+
+    narrative = result.to_narrative()
+
+    assert narrative["key_observations"] == []
+    assert narrative["rationale"] == [
+        "The investigation request was scoped to customer C1001.",
+        "The workflow returned no findings.",
+    ]
+    assert "No contributing signals were recorded." in narrative["risk_explanation"]
+    assert narrative["deterministic_assessment"] is True
 
 
 def test_investigation_correlates_seeded_suspicious_signals_and_evidence():

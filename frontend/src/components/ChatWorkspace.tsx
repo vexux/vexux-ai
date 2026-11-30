@@ -66,7 +66,15 @@ export default function ChatWorkspace() {
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>Vexux Investigator</div>
                     {message.text && <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.text}</div>}
-                    {message.response?.investigation && <InvestigationReport report={message.response.investigation} />}
+                    {message.response?.investigation && (
+                      <InvestigationReport
+                        report={message.response.investigation}
+                        trace={message.response.trace}
+                        responseMetadata={message.response.metadata}
+                        sessionId={message.response.session_id}
+                        userId={message.response.user_id}
+                      />
+                    )}
                     {message.response?.success && typeof message.response.output === 'string' && <div className="mt-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.response.output}</div>}
                     {message.response?.rag_references && message.response.rag_references.length > 0 && <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3"><div className="text-xs font-bold uppercase text-slate-400">RAG references</div>{message.response.rag_references.map((reference, index) => <div key={index} className="mt-2 text-sm text-slate-700">{String(reference.document_name || reference.source || 'Reference')}{reference.section_title ? ` — ${String(reference.section_title)}` : ''}</div>)}</div>}
                   </div>
