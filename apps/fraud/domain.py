@@ -487,6 +487,41 @@ class FraudQueryResult:
 
 
 @dataclass
+class FraudAggregateInvestigationResult:
+    requested_entities: list[str]
+    resolved_entities: list[str]
+    unresolved_entities: list[str]
+    results: list[InvestigationResult]
+
+    @property
+    def outcome(self) -> str:
+        if self.unresolved_entities:
+            return "partial"
+        if any(result.status == "partial" for result in self.results):
+            return "partial"
+        return "complete"
+
+    def to_user_text(self, *, one_line: bool = False) -> str:
+        requested = ", ".join(self.requested_entities)
+        resolved = ", ".join(self.resolved_entities) or "none"
+        unresolved = ", ".join(self.unresolved_entities) or "none"
+        lines = [
+            f"Aggregated investigation outcome: {self.outcome.upper()}",
+            f"Requested entities: {requested}",
+            f"Resolved entities: {resolved}",
+            f"Unresolved entities: {unresolved}",
+        ]
+        for result in self.results:
+            risk = result.risk_assessment.upper() if result.risk_assessment else "UNAVAILABLE"
+            lines.append(
+                f"{result.subject.customer_id}: {result.status.upper()}, "
+                f"risk={risk}; findings={len(result.findings)}"
+            )
+        text = "\n".join(lines)
+        return " ".join(text.split()) if one_line else text
+
+
+@dataclass
 class FraudComparisonResult:
     results: list[InvestigationResult]
 

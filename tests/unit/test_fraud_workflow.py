@@ -263,6 +263,26 @@ def test_obvious_fraud_queries_use_deterministic_application_routing(query, quer
         assert task.input["customer_id"] == "C1001"
 
 
+def test_multi_customer_investigation_plan_preserves_every_identifier():
+    workflow, _ = make_workflow()
+
+    task = workflow.plan_query("Investigate C1001, C1002, and C2001 for suspicious activity")
+
+    assert task is not None
+    assert task.input["query_kind"] == "investigation"
+    assert task.input["customer_ids"] == ["C1001", "C1002", "C2001"]
+
+
+def test_comparison_plan_preserves_three_or_more_entities():
+    workflow, _ = make_workflow()
+
+    task = workflow.plan_query("Compare C1001, C1002, and C2001")
+
+    assert task is not None
+    assert task.input["query_kind"] == "comparison"
+    assert task.input["customer_ids"] == ["C1001", "C1002", "C2001"]
+
+
 def test_show_transactions_executes_without_calling_model():
     from apps.fraud.demo import create_demo_agent
 

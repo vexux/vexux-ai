@@ -70,6 +70,35 @@ export interface InvestigationReport {
   activity?: InvestigationActivity[]
 }
 
+export interface RAGReference {
+  source?: string
+  document_name?: string
+  section_title?: string
+  chunk_index?: number
+  score?: number
+  excerpt?: string | null
+}
+
+export interface RAGRetrieval {
+  status: 'retrieved' | 'no_results' | 'error' | 'not_requested' | string
+  returned_count: number
+  references: RAGReference[]
+  candidate_count?: number
+  filtered_count?: number
+  relevance_filter_removed_results?: boolean
+  error?: string | null
+}
+
+export interface AggregateInvestigation {
+  outcome: 'complete' | 'partial' | string
+  original_query: string
+  requested_entities: string[]
+  resolved_entities: string[]
+  unresolved_entities: string[]
+  entity_results: InvestigationReport[]
+  narrative: InvestigationNarrative
+}
+
 export interface FraudResponse {
   request_id: string
   session_id: string
@@ -77,7 +106,9 @@ export interface FraudResponse {
   success: boolean
   output?: unknown
   investigation?: InvestigationReport
+  aggregate_investigation?: AggregateInvestigation
   rag_references: Record<string, unknown>[]
+  rag_retrieval?: RAGRetrieval
   trace: Record<string, unknown>[]
   error?: string
   metadata: Record<string, unknown>

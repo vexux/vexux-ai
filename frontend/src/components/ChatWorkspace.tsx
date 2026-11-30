@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Send, Wifi, WifiOff } from 'lucide-react'
 import { checkHealth, investigate } from '../api'
 import type { FraudResponse } from '../types'
+import { useConversations, type ConversationMessage } from '../conversations'
 import InvestigationReport from './InvestigationReport'
-
-interface Message { id: string; role: 'user' | 'assistant'; text?: string; response?: FraudResponse }
 
 function finalRequestOutcome(response: FraudResponse) {
   const event = [...response.trace].reverse().find((item) =>
@@ -23,14 +22,17 @@ const starters = [
 ]
 
 export default function ChatWorkspace() {
-  const [sessionId, setSessionId] = useState(() => crypto.randomUUID())
-  const [messages, setMessages] = useState<Message[]>([])
+  const { activeId, activeConversation, updateMessages } = useConversations()
+  const sessionId = activeId
+  const [messages, setMessages] = useState<ConversationMessage[]>(activeConversation.messages)
   const [input, setInput] = useState('')
   const [executing, setExecuting] = useState(false)
   const [connected, setConnected] = useState<boolean | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { void checkHealth().then(setConnected); const timer = window.setInterval(() => void checkHealth().then(setConnected), 15000); return () => window.clearInterval(timer) }, [])
+  useEffect(() => { setMessages(activeConversation.messages); setInput('') }, [activeId])
+  useEffect(() => { updateMessages(activeId, messages) }, [activeId, messages, updateMessages])
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, executing])
 
   const submit = async (text?: string) => {
@@ -47,7 +49,6 @@ export default function ChatWorkspace() {
     } finally { setExecuting(false) }
   }
 
-  const newConversation = () => { setSessionId(crypto.randomUUID()); setMessages([]); setInput('') }
 
   return (
     <main className="flex h-full min-h-0 flex-col bg-slate-50">
@@ -80,6 +81,26 @@ export default function ChatWorkspace() {
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
                       </p>
                     )}
+                    {message.response?.aggregate_investigation && (
+                      <section className="mt-3 space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                        <h2 className="text-lg font-bold text-slate-900">{message.response.aggregate_investigation.narrative.headline}</h2>
+                        <p className="text-sm text-slate-600">{message.response.aggregate_investigation.narrative.overview}</p>
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          {message.response.aggregate_investigation.requested_entities.map((entity) => (
+                            <div key={entity} className="rounded-lg border border-slate-200 px-3 py-2 text-sm"><span className="font-semibold text-slate-800">{entity}</span><span className="ml-2 text-xs text-slate-500">{message.response?.aggregate_investigation?.resolved_entities.includes(entity) ? 'resolved' : 'unresolved'}</span></div>
+                          ))}
+                        </div>
+                        {message.response.aggregate_investigation.narrative.key_observations.map((observation, index) => (
+                          <p key={index} className="text-sm text-slate-700">• {observation.text}</p>
+                        ))}
+                        {message.response.aggregate_investigation.narrative.recommended_follow_up.map((item, index) => (
+                          <p key={index} className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-950">Recommended follow-up: {item}</p>
+                        ))}
+                        {message.response.aggregate_investigation.entity_results.map((report) => (
+                          <InvestigationReport key={report.request_id} report={report} trace={message.response?.trace} sessionId={message.response?.session_id} userId={message.response?.user_id} />
+                        ))}
+                      </section>
+                    )}
                     {message.response?.investigation && (
                       <InvestigationReport
                         report={message.response.investigation}
@@ -90,7 +111,24 @@ export default function ChatWorkspace() {
                       />
                     )}
                     {message.response?.success && typeof message.response.output === 'string' && <div className="mt-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.response.output}</div>}
-                    {message.response?.rag_references && message.response.rag_references.length > 0 && <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3"><div className="text-xs font-bold uppercase text-slate-400">RAG references</div>{message.response.rag_references.map((reference, index) => <div key={index} className="mt-2 text-sm text-slate-700">{String(reference.document_name || reference.source || 'Reference')}{reference.section_title ? ` — ${String(reference.section_title)}` : ''}</div>)}</div>}
+                    {message.response?.rag_retrieval && (
+                      <section className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-xs font-bold uppercase text-slate-500">Knowledge Retrieved · RAG Evidence</h3>
+                          <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{message.response.rag_retrieval.status.replaceAll('_', ' ')}</span>
+                        </div>
+                        {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Retrieval failed: {message.response.rag_retrieval.error || 'unknown retrieval error'}.</p>}
+                        {message.response.rag_retrieval.status === 'no_results' && <p className="mt-2 text-sm text-slate-500">No sufficiently relevant policy context was returned.</p>}
+                        {message.response.rag_retrieval.status === 'not_requested' && <p className="mt-2 text-sm text-slate-500">Policy RAG was not requested for this question.</p>}
+                        {message.response.rag_retrieval.references.map((reference, index) => (
+                          <details key={`${reference.source ?? 'source'}-${index}`} className="mt-2 rounded-lg border border-slate-100 px-3 py-2">
+                            <summary className="cursor-pointer text-sm font-semibold text-slate-700">{reference.document_name || reference.source || 'Reference'}{reference.section_title ? ` — ${reference.section_title}` : ''}{typeof reference.score === 'number' ? ` · score ${reference.score.toFixed(3)}` : ''}</summary>
+                            {reference.excerpt ? <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-slate-600">{reference.excerpt}</p> : <p className="mt-2 text-xs text-slate-500">No excerpt metadata was returned.</p>}
+                          </details>
+                        ))}
+                        {typeof message.response.rag_retrieval.filtered_count === 'number' && message.response.rag_retrieval.filtered_count > 0 && <p className="mt-2 text-xs text-slate-500">{message.response.rag_retrieval.filtered_count} candidate result(s) removed by relevance filtering.</p>}
+                      </section>
+                    )}
                   </div>
                 )}
               </div>

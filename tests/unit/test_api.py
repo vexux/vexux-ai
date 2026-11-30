@@ -290,6 +290,43 @@ def test_fraud_investigation_endpoint_uses_registered_real_workflow(monkeypatch)
         app.dependency_overrides.clear()
 
 
+def test_fraud_investigation_endpoint_aggregates_multiple_customers(monkeypatch):
+    class StubWorkflow:
+        def execute(self, workflow_input, context):
+            from apps.fraud.domain import Customer, InvestigationResult
+            customer_id = workflow_input["customer_id"]
+            return InvestigationResult(
+                subject=Customer(customer_id, f"Customer {customer_id}"),
+                findings=[f"Recorded finding for {customer_id}"],
+                risk_assessment="medium",
+                contributing_signals=["active_investigation"],
+                resources_consulted=["customer_graph", "fraud_graph", "business_db"],
+            )
+
+    class StubRegistry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return StubWorkflow()
+
+    class StubRealAgent:
+        workflow_registry = StubRegistry()
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: StubRealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001, C1002, and C2001", "session_id": "multi", "user_id": "investigator"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["aggregate_investigation"]["requested_entities"] == ["C1001", "C1002", "C2001"]
+    assert body["aggregate_investigation"]["resolved_entities"] == ["C1001", "C1002", "C2001"]
+    assert body["aggregate_investigation"]["unresolved_entities"] == []
+    assert len(body["aggregate_investigation"]["entity_results"]) == 3
+
+
 def test_fraud_investigation_endpoint_reports_partial_graph_evidence(monkeypatch):
     class StubWorkflow:
         def execute(self, workflow_input, context):

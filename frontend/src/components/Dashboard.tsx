@@ -240,6 +240,7 @@ export default function Dashboard() {
             <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Fraud operations</p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">Dashboard overview</h1>
             <p className="mt-1 text-sm text-slate-500">Current alert workload, stored case severity, and recorded activity.</p>
+            <p className="mt-2 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-900">Demonstration environment · Synthetic fraud dataset</p>
           </div>
           <button onClick={() => void load()} disabled={loading} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh

@@ -24,6 +24,7 @@ from core.observability import (
 )
 
 from apps.fraud.domain import (
+    FraudAggregateInvestigationResult,
     FraudComparisonResult,
     FraudQueryResult,
     InvestigationResult,
@@ -203,7 +204,7 @@ class FraudInvestigationWorkflow:
 
     def execute(
         self, workflow_input: dict[str, Any], context: AgentContext
-    ) -> InvestigationResult | FraudQueryResult | FraudComparisonResult:
+    ) -> InvestigationResult | FraudQueryResult | FraudComparisonResult | FraudAggregateInvestigationResult:
         try:
             actor = validate_actor(
                 DEFAULT_ACTOR if context.user_id is None else context.user_id
@@ -226,10 +227,35 @@ class FraudInvestigationWorkflow:
                 ]
                 return FraudComparisonResult(results)
             if query_kind == "investigation":
-                return self.run(
-                    workflow_input["customer_id"],
-                    actor=actor,
-                    request_id=context.request_id,
+                customer_ids = workflow_input.get("customer_ids")
+                if not isinstance(customer_ids, list):
+                    customer_ids = [workflow_input["customer_id"]]
+                customer_ids = list(dict.fromkeys(str(item).upper() for item in customer_ids if str(item).strip()))
+                if len(customer_ids) == 1:
+                    return self.run(
+                        customer_ids[0],
+                        actor=actor,
+                        request_id=context.request_id,
+                    )
+                results = []
+                unresolved = []
+                for customer_id in customer_ids:
+                    try:
+                        results.append(self.run(
+                            customer_id,
+                            actor=actor,
+                            request_id=context.request_id,
+                        ))
+                    except WorkflowExecutionError as exc:
+                        if exc.failure_category == "not_found":
+                            unresolved.append(customer_id)
+                        else:
+                            raise
+                return FraudAggregateInvestigationResult(
+                    requested_entities=customer_ids,
+                    resolved_entities=[result.subject.customer_id for result in results],
+                    unresolved_entities=unresolved,
+                    results=results,
                 )
             return self._run_resource_query(workflow_input, context)
         except PermissionError:
@@ -325,7 +351,7 @@ class FraudInvestigationWorkflow:
                 "query_kind": query_kind,
             }
             if query_kind == "comparison":
-                inputs["customer_ids"] = customer_ids[:2]
+                inputs["customer_ids"] = customer_ids
             inputs["customer_id"] = customer_ids[0]
             workflow_task = Task(
                 id="task-1",
@@ -370,6 +396,7 @@ class FraudInvestigationWorkflow:
                 "workflow": self.name,
                 "query": query,
                 "customer_id": customer_ids[0],
+                "customer_ids": customer_ids,
                 "query_kind": "investigation",
             },
             metadata={"capability": "workflow", "workflow": self.name},

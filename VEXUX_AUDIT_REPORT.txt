@@ -2037,3 +2037,123 @@ Limitations and changed files
   `tests/unit/test_api.py`, `tests/unit/test_fraud_investigation.py`, and
   `VEXUX_AUDIT_REPORT.txt`.
 - No dependencies were installed. No commit or push was performed.
+
+Vexux-AI Phase 2.5: Investigation Intelligence, Conversation Management & RAG Transparency
+=======================================================================================
+Date: 2026-11-30
+Branch: `prod`
+
+Root cause and entity aggregation
+---------------------------------
+- The multi-entity bug was caused by first-match routing in both
+  `api/main.py` (`matches[0]`) and `apps/fraud/workflow.py`
+  (`customer_ids[0]`). Comparison planning also capped identifiers at
+  `customer_ids[:2]`. A multi-ID query was therefore reduced to C1001 or to
+  a two-customer comparison before evidence retrieval.
+- Entity extraction now preserves every identifier-shaped supported entity in
+  query order, deduplicates it, and includes a supplied `customer_id` once.
+  The API routes one identifier through the existing single-customer path and
+  executes two or more identifiers independently through the fraud workflow.
+- Each entity is retried/resolved independently. Results retain entity identity,
+  and resolved, unresolved, partial, complete and failed state are represented
+  separately. Missing IDs are not cross-associated with another customer's
+  evidence. No LLM, synthetic graph, or in-memory fallback is introduced.
+- `FraudAggregateInvestigationResult` provides requested, resolved and unresolved
+  entity lists plus entity-level investigation results. `FraudComparisonResult`
+  now supports preserving all comparison IDs instead of truncating to two.
+- Aggregate narratives are deterministic projections of structured result fields.
+  They summarize overview, per-customer findings, cross-customer status,
+  unresolved entities, deterministic risk state and follow-up limitations.
+  The model is not used to calculate or change risk and private reasoning is not
+  exposed.
+
+Conversation management
+-----------------------
+- Added an application-level `ConversationProvider` above route components.
+  Dashboard, Investigator and System Status navigation no longer remount or clear
+  investigator state.
+- Conversations have unique browser UUID IDs, initial-query titles, created and
+  updated timestamps, independent message arrays and active state. A new
+  conversation creates a separate entry; switching restores its persisted
+  messages.
+- Browser `localStorage` stores a bounded 20-conversation / 100-message local
+  history. Invalid JSON or malformed entries are ignored safely. Storage quota,
+  blocked storage and JSON parsing failures remain in-memory or are handled
+  gracefully; API secrets and backend configuration are not persisted.
+- The sidebar now lists conversations across application routes. Investigation
+  API requests use the active conversation ID as `session_id`.
+
+RAG transparency
+----------------
+- The real RAG retrieve path now reports `retrieved`, `no_results`,
+  `not_requested`, or `error` status; candidate and filtered counts are retained
+  when the existing pipeline exposes diagnostics.
+- Returned references include source/document/section/chunk metadata, the real
+  similarity score if produced, and the retrieved text excerpt when present.
+  Missing metadata is rendered explicitly rather than synthesized.
+- The API exposes `rag_retrieval` alongside `rag_references` for compatibility.
+  Retrieval failures are distinguished from no-results and from unrelated
+  questions. RAG remains policy/reference knowledge and is not used as proof of
+  a customer transaction or fraud classification.
+- The frontend adds a Knowledge Retrieved / RAG Evidence section with status,
+  expandable excerpts, source metadata, scores and relevance-filter removals.
+  RAG, SQLite, Neo4j and deterministic risk remain visibly separate.
+
+Dashboard data integrity
+------------------------
+- Added the visible label: `Demonstration environment · Synthetic fraud dataset`
+  on the dashboard.
+- The SQLite-backed metrics, case-severity distribution, activity dates,
+  recent investigations and open high-severity alert list remain unchanged.
+- Unavailable SQLite metrics remain unavailable/null, and unavailable or unknown
+  source health is not inferred from successful frontend loading. No hardcoded
+  metric, historical risk trend or fabricated dashboard activity was added.
+- Historical deterministic customer-risk outcomes are still not persisted by
+  the schema, so the dashboard continues to display stored case severity and
+  does not present it as a historical computed fraud-risk distribution.
+
+Changed files
+-------------
+- `api/main.py`: all-ID extraction, multi-entity execution, aggregate payload,
+  RAG retrieval status and reference excerpts.
+- `apps/fraud/domain.py`: aggregate investigation result contract and narrative
+  support.
+- `apps/fraud/workflow.py`: preservation of all identifiers and aggregate
+  investigation execution for multi-ID requests.
+- `frontend/src/conversations.tsx` (new): application conversation state,
+  title/ID/message model and local persistence.
+- `frontend/src/App.tsx`: provider and route shell integration.
+- `frontend/src/components/Sidebar.tsx`: conversation navigation and switching.
+- `frontend/src/components/ChatWorkspace.tsx`: persisted message rendering,
+  aggregate entity report, and RAG evidence section.
+- `frontend/src/components/Dashboard.tsx`: synthetic-dataset demonstration label.
+- `frontend/src/types.ts`: aggregate and RAG response types.
+- `tests/unit/test_api.py`: multi-customer API aggregation coverage.
+- `tests/unit/test_fraud_workflow.py`: 3+ entity planning and comparison coverage.
+- `VEXUX_AUDIT_REPORT.txt`: this Phase 2.5 report entry.
+
+Validation actually run
+-----------------------
+- Backend command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_api.py tests\unit\test_fraud_workflow.py tests\unit\test_fraud_investigation.py tests\unit\test_dashboard.py tests\unit\test_fraud_rag.py -q`
+  Result: **85 passed, 348 warnings** in 15.26 seconds.
+- Python compile command: `compileall -q api apps agent rag core tests/unit`
+  Result: **passed**.
+- Frontend command (from `frontend/`): `npm run build`
+  Result: **passed**; `tsc -b` and Vite production bundle completed.
+- `git diff --check`: **passed**.
+- The 348 warnings are existing `datetime.utcnow()` audit timestamp deprecation
+  warnings or framework deprecation warnings in the focused test stack.
+
+Limitations and manual checks still required
+--------------------------------------------
+- No browser interaction test, live Neo4j or live model inference was performed.
+- The project has no frontend test runner or browser test dependency, so
+  conversation restore and RAG rendering are source-validated and build-
+  validated, not executed in an automated browser test.
+- RAG excerpts and scores are only available if the real retrieval pipeline
+  produced them. The implementation does not synthesize missing values.
+- Multi-entity graph, SQLite and partial-source behavior is covered through
+  existing workflow/API test fixtures and mocks; no live databases were used.
+- No dependencies were installed, no model weights were downloaded, no database
+  or existing source data was overwritten, and no commit or push was performed.
