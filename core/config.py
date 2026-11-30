@@ -40,6 +40,12 @@ _DEFAULT_LLAMA_CPP_MODEL_PATH = (
     / "gguf"
     / "Qwen3-1.7B-Q4_K_M.gguf"
 )
+_DEFAULT_RAG_EMBEDDING_MODEL_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "models"
+    / "embeddings"
+    / "bge-small-en-v1.5"
+)
 
 
 def _local_env_values() -> dict[str, str]:
@@ -96,6 +102,8 @@ class Config:
     llama_cpp_n_ctx: int = 2048
     llama_cpp_n_threads: int = 4
     llama_cpp_max_new_tokens: int = 256
+    rag_embedding_model_id: str = "BAAI/bge-small-en-v1.5"
+    rag_embedding_model_path: str = str(_DEFAULT_RAG_EMBEDDING_MODEL_PATH)
     autonomous_delegation_enabled: bool = False
     max_autonomous_delegations: int = 4
     max_parallel_tasks: int = 1
@@ -194,6 +202,13 @@ def load_config_from_env(prefix: str = "") -> Config:
         min_value=1,
         max_value=1024,
     )
+    rag_embedding_model_id = (
+        e("RAG_EMBEDDING_MODEL_ID") or "BAAI/bge-small-en-v1.5"
+    )
+    rag_embedding_model_path = (
+        e("RAG_EMBEDDING_MODEL_PATH")
+        or str(_DEFAULT_RAG_EMBEDDING_MODEL_PATH)
+    )
 
     autonomous_delegation_enabled = _parse_bool(e("ENABLE_AUTONOMOUS_DELEGATION"))
 
@@ -235,6 +250,8 @@ def load_config_from_env(prefix: str = "") -> Config:
         llama_cpp_n_ctx=llama_cpp_n_ctx,
         llama_cpp_n_threads=llama_cpp_n_threads,
         llama_cpp_max_new_tokens=llama_cpp_max_new_tokens,
+        rag_embedding_model_id=rag_embedding_model_id,
+        rag_embedding_model_path=rag_embedding_model_path,
         autonomous_delegation_enabled=autonomous_delegation_enabled,
         max_autonomous_delegations=max_autonomous_delegations,
         max_parallel_tasks=max_parallel_tasks,
@@ -279,6 +296,8 @@ def _env_snapshot(prefix: str = "") -> tuple:
         "LLAMA_CPP_N_CTX",
         "LLAMA_CPP_N_THREADS",
         "LLAMA_CPP_MAX_NEW_TOKENS",
+        "RAG_EMBEDDING_MODEL_ID",
+        "RAG_EMBEDDING_MODEL_PATH",
         "ENABLE_AUTONOMOUS_DELEGATION",
         "MAX_AUTONOMOUS_DELEGATIONS",
         "AGENT_MAX_PARALLEL_TASKS",

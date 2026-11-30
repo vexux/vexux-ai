@@ -13,9 +13,11 @@ The core architecture is organized to keep the agent control flow completely dec
 Provider selection and authentication are application/runtime concerns. The
 generic composition root selects the configured `MODEL_PROVIDER`; Mistral and
 Qwen providers are loaded lazily, so selecting `fake` does not import or
-initialize unused heavyweight provider stacks. RAG retrieval is initialized
-without local causal-language-model generation by default. Local RAG
-generation is opt-in with `ENABLE_LOCAL_RAG_INFERENCE=1`.
+initialize unused heavyweight provider stacks. RAG embedding/model files are
+loaded lazily from the configured local-only path; normal startup does not
+download weights. Grounded RAG answer generation uses the configured
+`ModelGateway`, independently of the optional legacy
+`ENABLE_LOCAL_RAG_INFERENCE` path.
 
 Applications may supply a generic `SecurityContext` containing an actor ID,
 roles, claims, and attributes through `Agent.run()`. The authentication
@@ -402,14 +404,23 @@ sequenceDiagram
 - **`CalculatorTool`**: Implements `ToolContract`, executing arithmetic expressions using a restricted `eval` namespace (`__builtins__: {}`).
 
 ### 5.10 RAG Pipeline (`rag/`)
-- **`DocumentLoader`**: Reads `.txt` files from `data/documents/`.
-- **`TextChunker`**: Fixed sliding-window text chunking (`chunk_size=80`, `overlap=20`).
-- **`Embedder`**: Wraps `SentenceTransformer("BAAI/bge-small-en-v1.5")` with normalized output embeddings.
-- **`VectorStore`**: Manages a FAISS `IndexFlatIP` index with document metadata storage.
-- **`Retriever`**: Takes raw text queries, encodes them via `Embedder`, and searches `VectorStore`.
-- **`PromptBuilder`**: Constructs context-augmented prompts for answer generation.
-- **`RAGPipeline`**: Orchestrates loading, indexing, and retrieval; optional
-  local inference is controlled by runtime configuration.
+- **`DocumentLoader`**: Loads text and Markdown policy/reference documents in
+  deterministic path order, retaining source and section metadata.
+- **`TextChunker`**: Splits document sections into overlapping chunks while
+  preserving document, section, source, and chunk-index metadata.
+- **`Embedder`**: Lazily initializes CPU `SentenceTransformer` from the
+  configured local-only `BAAI/bge-small-en-v1.5` model directory; validates
+  embedding shape and normalizes vectors. ModelScope is used only by the
+  explicit single-file download utility.
+- **`VectorStore`**: Manages a normalized FAISS `IndexFlatIP` index and
+  validates vector dimensions, counts, and finite values.
+- **`Retriever`**: Encodes non-empty queries and searches `VectorStore`;
+  `RAGPipeline` applies the configured similarity threshold.
+- **`PromptBuilder`**: Marks retrieved policy content as untrusted reference
+  data and supplies source metadata to the generation model.
+- **`RAGPipeline`**: Provides distinct retrieval and answer-generation paths.
+  Answer generation uses the configured `ModelGateway`; retrieval errors and
+  generation errors remain distinguishable.
 - **`RAGKnowledgeSource`**: Adapts `RAGPipeline.retrieve()` to the generic `KnowledgeSourceContract` without changing RAG behavior.
 
 ### 5.11 Knowledge Sources (`core/knowledge/`)

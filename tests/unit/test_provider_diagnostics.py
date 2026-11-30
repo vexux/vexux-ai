@@ -187,6 +187,33 @@ def test_llama_cpp_default_model_path_and_provider_selection(
     assert provider._model is None
 
 
+def test_rag_embedding_configuration_is_environment_driven_and_cached(
+    monkeypatch, tmp_path
+):
+    import core.config as config_module
+
+    model_path = tmp_path / "offline-bge"
+    monkeypatch.setattr(config_module, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL_ID", "BAAI/bge-small-en-v1.5")
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL_PATH", str(model_path))
+
+    first = load_config_from_env()
+
+    assert first.rag_embedding_model_id == "BAAI/bge-small-en-v1.5"
+    assert first.rag_embedding_model_path == str(model_path)
+    monkeypatch.setattr(config_module, "_cached_config", None)
+    monkeypatch.setattr(config_module, "_cached_env_snapshot", None)
+    first_cached = config_module.get_config()
+    replacement_path = tmp_path / "replacement"
+    monkeypatch.setenv("RAG_EMBEDDING_MODEL_PATH", str(replacement_path))
+
+    second_cached = config_module.get_config()
+
+    assert first_cached.rag_embedding_model_path == str(model_path)
+    assert second_cached.rag_embedding_model_path == str(replacement_path)
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [

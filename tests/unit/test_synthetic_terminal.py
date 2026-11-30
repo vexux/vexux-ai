@@ -107,7 +107,7 @@ def test_synthetic_selection_reuses_demo_factory_and_restores_environment(
 
     assert observed == [
         (
-            False,
+            True,
             provider,
             "",
             "0",
@@ -180,6 +180,56 @@ def test_synthetic_terminal_handles_provider_error_and_continues(
     assert "Exiting..." in output
 
 
+def test_synthetic_terminal_allows_general_and_policy_questions_without_customer_ids(
+    monkeypatch, capsys, isolated_terminal
+):
+    agent = StubAgent()
+    inputs = iter(
+        [
+            "What is a black hole?",
+            "How should investigators assess a shared device?",
+            "exit",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(inputs))
+
+    run_agent._run_terminal(agent, "synthetic")
+
+    output = capsys.readouterr().out
+    assert "customer ID" not in output
+    assert [call[0] for call in agent.calls] == [
+        "What is a black hole?",
+        "How should investigators assess a shared device?",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_message"),
+    [
+        (
+            "Show transactions",
+            "Customer-specific fraud operations require a supported customer ID",
+        ),
+        (
+            "Show transactions for C9999",
+            "Synthetic fraud operations support only",
+        ),
+    ],
+)
+def test_synthetic_terminal_keeps_customer_id_restrictions(
+    monkeypatch, capsys, isolated_terminal, query, expected_message
+):
+    agent = StubAgent()
+    inputs = iter((query, "exit"))
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(inputs))
+
+    run_agent._run_terminal(agent, "synthetic")
+
+    output = capsys.readouterr().out
+    assert expected_message in output
+    assert agent.calls == []
+
+
 def test_real_composition_remains_the_default_and_unchanged(monkeypatch):
     agent = StubAgent()
     observed = []
@@ -210,16 +260,17 @@ def test_real_composition_remains_the_default_and_unchanged(monkeypatch):
     ("provider", "expected_name"),
     [("fake", "fake"), ("qwen3", "qwen3"), ("llama_cpp", "llama_cpp")],
 )
-def test_actual_synthetic_composition_disables_rag_and_remote_databases(
+def test_actual_synthetic_composition_enables_policy_rag_without_remote_databases(
     monkeypatch, provider, expected_name
 ):
     import core.composition as core_composition
+    from apps.fraud.demo import FRAUD_KNOWLEDGE_DIR
+    from rag.pipeline import RAGPipeline
 
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("Synthetic composition must not construct this resource.")
+    def forbidden_neo4j(*_args, **_kwargs):
+        raise AssertionError("Synthetic composition must not construct Neo4j.")
 
-    monkeypatch.setattr(core_composition, "RAGPipeline", forbidden)
-    monkeypatch.setattr(core_composition, "Neo4jKnowledgeGraph", forbidden)
+    monkeypatch.setattr(core_composition, "Neo4jKnowledgeGraph", forbidden_neo4j)
     monkeypatch.setenv("MODEL_PROVIDER", "ollama")
     monkeypatch.setenv("NEO4J_URI", "not-used")
     monkeypatch.setenv("ENABLE_KNOWLEDGE_GRAPH", "1")
@@ -235,7 +286,9 @@ def test_actual_synthetic_composition_disables_rag_and_remote_databases(
     )
 
     with run_agent._selected_agent(args) as agent:
-        assert agent.execution_manager.retrieval is None
+        assert isinstance(agent.execution_manager.retrieval, RAGPipeline)
+        assert agent.execution_manager.retrieval.loader.folder == FRAUD_KNOWLEDGE_DIR
+        assert agent.execution_manager.retrieval.retriever is None
         assert agent.execution_manager.model_gateway.provider.name == expected_name
         assert [
             resource.name for resource in agent.resource_router._resources()

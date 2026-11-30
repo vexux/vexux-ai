@@ -68,6 +68,12 @@ governance remain outside this phase.
 ### 2.3 RAG
 - File loader, sliding-window chunking, normalized embeddings, and FAISS vector search.
 - `RAGPipeline.retrieve()` with configurable top-k and similarity threshold handling.
+- Local-only lazy embedding initialization, deterministic source/section/chunk
+  metadata, vector validation, and ModelScope-only explicit model download.
+- Grounded policy answer generation through the selected `ModelGateway`, with
+  separate retrieval/generation errors and source attribution.
+- Synthetic terminal policy RAG with temporary SQLite and in-memory graph
+  fixtures; customer evidence remains outside the policy index.
 - Controlled no-result and retrieval-exception behavior through `ExecutionManager`.
 - `RAGKnowledgeSource` and SQL-backed knowledge sources use the domain-agnostic
   `KnowledgeSourceRegistry`; SQLite and MySQL backend adapters are available.
@@ -166,8 +172,11 @@ Key points:
   Neo4j/SQLite data path.
 
 ### 3.1 RAG and Model Gateway Decoupling
-- Route all answer generation through the central `ModelGateway`.
-- Keep retrieval and answer generation as distinct capability responsibilities.
+- **COMPLETED**: Route grounded RAG answer generation through the central
+  `ModelGateway`; keep retrieval and generation as distinct stages.
+- **COMPLETED**: Add explicit diagnostics, retrieval-only smoke checks, and an
+  end-to-end answer smoke command that report retrieval and generation status
+  independently.
 
 ### 3.2 Phase 37 - Production runtime and security boundary (Completed)
 - Provider modules are loaded lazily, and the configured generation provider is

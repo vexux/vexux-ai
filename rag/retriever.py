@@ -20,6 +20,12 @@ class Retriever:
         query: str,
         k: int = 3,
     ) -> List[Dict[str, Any]]:
+        if not isinstance(query, str):
+            raise ValueError("Retrieval query must be a string.")
+        if not query.strip():
+            return []
+        if self.store.vector_count == 0:
+            return []
 
         query_vector = self.embedder.encode(query)
 

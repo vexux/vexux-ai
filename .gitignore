@@ -24,6 +24,7 @@ neo4j/data/
 
 models/checkpoints/
 models/base/
+/models/embeddings/
 
 # Local llama.cpp conversion outputs.
 *.gguf

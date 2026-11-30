@@ -1,5 +1,6 @@
 import core.composition as composition
 from core.contracts.identity import SecurityContext
+from core.config import get_config
 
 
 def test_fake_composition_does_not_enable_local_rag_inference(monkeypatch):
@@ -13,7 +14,13 @@ def test_fake_composition_does_not_enable_local_rag_inference(monkeypatch):
     monkeypatch.setattr(composition, "RAGPipeline", StubRAG)
     composition.create_agent()
 
-    assert calls == [{"enable_inference": False}]
+    assert calls == [
+        {
+            "enable_inference": False,
+            "embedding_model_id": "BAAI/bge-small-en-v1.5",
+            "embedding_model_path": get_config().rag_embedding_model_path,
+        }
+    ]
 
 
 def test_security_context_actor_id_is_used_by_agent(monkeypatch):

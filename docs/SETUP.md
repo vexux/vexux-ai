@@ -164,24 +164,92 @@ The loader reads local Markdown and text files in stable path order. Markdown
 sections are chunked independently using a 600-character sliding window with
 100 characters of overlap. Each chunk keeps its source path, document name,
 section title, and zero-based chunk index. On first retrieval, the existing
-`sentence-transformers` embedder lazily loads `BAAI/bge-small-en-v1.5`,
-normalizes vectors, and builds an in-memory FAISS flat inner-product index.
-The index is reproducibly rebuilt from the source files and is not saved or
-committed. Runtime dependencies are already listed in `requirements.txt`;
-the BGE model must be present in the local Hugging Face cache or available to
-download on first use. Retrieval defaults to three results and filters
-similarities below 0.5.
+`sentence-transformers` embedder loads the local-only
+`BAAI/bge-small-en-v1.5` model on CPU, normalizes one vector per chunk, and
+builds an in-memory FAISS flat inner-product index. Retrieval reuses that
+embedder/index per pipeline. The index is reproducibly rebuilt from local
+policy documents and is not saved or committed. It contains only the policy
+reference corpus; customer records and fraud evidence stay in the operational
+SQLite/graph workflow.
 
-Run a production-embedder smoke retrieval:
+### Prepare the local embedding model
+
+The existing requirements declare PyTorch 2.7.1, Sentence-Transformers 5.6.1,
+FAISS CPU 1.15.0, and ModelScope 1.40.3. On Windows x64/CPython 3.12, use the
+existing `.venv`; first use the approved CPU-only PyTorch wheel source, then
+install the project requirements from the company's approved package source.
+No packages are installed automatically by the application:
 
 ```powershell
-python -m scripts.rag_smoke "What should investigators consider when customers share a device?"
+.\.venv\Scripts\python.exe -m pip install `
+  --index-url https://download.pytorch.org/whl/cpu `
+  torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+The inspected environment had ModelScope 1.40.3, PyTorch 2.15.0 and FAISS
+CPU 1.15.0, but did not have `sentence-transformers` or `torchvision`.
+No dependency was installed during this implementation.
+
+The verified ModelScope model identifier is `BAAI/bge-small-en-v1.5`
+([ModelScope page](https://www.modelscope.cn/models/BAAI/bge-small-en-v1.5)).
+ModelScope metadata lists an MIT license, a `model.safetensors` file of
+133,466,304 bytes, Sentence-Transformers modules, tokenizer/configuration
+files, and `1_Pooling/config.json`. The repository uploader is listed as
+`Cherrytest`; the model is hosted under the BAAI namespace, but the upload is
+not independently attested by BAAI. Review the model card and applicable
+license before use.
+
+Download only the required Sentence-Transformers model/config files from the
+pinned ModelScope revision (the alternative duplicate `pytorch_model.bin` is
+excluded). Run this command explicitly when network/model access is approved:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.download_bge_embedding_model
+```
+
+The target directory is `models/embeddings/bge-small-en-v1.5/`, ignored by
+Git. The downloader validates required files and the model weight's byte size
+and SHA-256, and refuses to overwrite an existing model directory. It does
+not use Hugging Face Hub or download anything during normal startup.
+
+Set the local-only model configuration in `.env` or the current PowerShell
+session:
+
+```powershell
+$env:RAG_EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
+$env:RAG_EMBEDDING_MODEL_PATH = "models/embeddings/bge-small-en-v1.5"
+```
+
+RAG loads from that path with `local_files_only=True` and CPU execution. A
+missing dependency or incomplete model directory is an actionable error; it
+does not silently download or switch to another model.
+
+### Retrieval-only test and diagnostics
+
+The retrieval-only smoke command embeds the query, searches FAISS, applies the
+0.5 similarity threshold, and prints similarity plus source/section/chunk
+metadata. It does not call the generation model:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.rag_smoke `
+  "What should investigators consider when customers share a device?"
+```
+
+The diagnostics command reports dependency/model-file readiness, actual
+initialization, dimensions, document/chunk/vector counts, top-k scores,
+source attribution, and threshold filtering. It prints no document contents
+and rejects customer IDs:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.rag_diagnostics `
+  --query "How should investigators assess a shared device?" --top-k 3
 ```
 
 Run the separate no-network RAG evaluation:
 
 ```powershell
-python -m evaluation.rag
+.\.venv\Scripts\python.exe -m evaluation.rag
 ```
 
 The RAG evaluation uses a deterministic lexical stand-in for embeddings to
@@ -198,6 +266,42 @@ operational workflow first, followed by policy retrieval only when a separate
 policy clause is recognized. The policy retrieval depends on successful
 operational execution, so authorization or workflow failure prevents the
 supplemental RAG task from running.
+
+### End-to-end grounded answer smoke test
+
+The separate answer smoke test uses the configured provider through the
+existing `ModelGateway`. Retrieval and generation status are printed
+separately. A missing embedding model prevents generation; no relevant context
+returns a fixed no-context answer without calling the LLM. This command can
+run local model inference and should be invoked explicitly:
+
+```powershell
+$env:MODEL_PROVIDER = "qwen3"
+.\.venv\Scripts\python.exe -m scripts.rag_answer_smoke `
+  "What should investigators consider when customers share a device?"
+```
+
+Use `MODEL_PROVIDER=llama_cpp` with a valid local `LLAMA_CPP_MODEL_PATH` to
+select the GGUF provider instead. The command uses temporary synthetic
+SQLite/in-memory graph resources, no Neo4j or MySQL, and rejects customer IDs.
+Retrieved policy text is presented as untrusted reference data; generated
+answers cite only returned document and section metadata. Prompt instructions
+are not a guarantee of factuality or valid JSON.
+
+### Synthetic interactive terminal
+
+Synthetic mode enables the same policy RAG corpus, keeps SQLite evidence
+temporary and graph fixtures in memory, and does not initialize real database
+connections. General questions use the model capability, policy questions use
+RAG, customer-specific questions retain the existing actor authorization and
+supported-customer restrictions, and mixed workflow/policy requests execute
+operational evidence first:
+
+```powershell
+$env:MODEL_PROVIDER = "qwen3"
+.\.venv\Scripts\python.exe -m scripts.manual.run_agent `
+  --composition synthetic --provider qwen3
+```
 
 ## 6. Start the application
 

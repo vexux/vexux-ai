@@ -223,6 +223,11 @@ def test_operational_and_mixed_customer_queries_remain_on_fraud_workflow():
         assert len(policy_plan.tasks) == 1, query
         assert policy_plan.tasks[0].metadata["capability"] == "retrieval", query
 
+    general_plan = planner.create_plan("What is a black hole?")
+    assert len(general_plan.tasks) == 1
+    assert general_plan.tasks[0].metadata["capability"] == "model"
+    assert "workflow" not in general_plan.tasks[0].metadata
+
 
 def test_demo_uses_real_fraud_corpus_with_the_production_rag_pipeline():
     with create_demo_agent() as agent:
@@ -302,6 +307,32 @@ def test_end_to_end_generated_answers_are_copied_from_retrieved_context():
         assert gateway.prompt is not None
         assert claim in response.output
         assert f"Sources:\n- {source} — " in response.output
+
+
+def test_rag_answer_runs_retrieval_then_configured_model_gateway():
+    class Gateway:
+        def __init__(self):
+            self.prompt = None
+
+        def generate(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return "A shared device is a lead, not proof."
+
+    with create_demo_agent() as agent:
+        rag = agent.execution_manager.retrieval
+        assert isinstance(rag, RAGPipeline)
+        rag.embedder = DeterministicLexicalEmbedder()
+        rag.relevance_threshold = 0.2
+        gateway = Gateway()
+        response = rag.answer(
+            "What does a shared device indicate in a fraud investigation?",
+            gateway,
+        )
+
+    assert "A shared device is a lead, not proof." in response
+    assert "Sources:\n- shared_device_guidelines.md —" in response
+    assert "shared_device_guidelines.md" in gateway.prompt
+    assert "untrusted reference data" in gateway.prompt
 
 
 def test_mixed_request_executes_operational_workflow_then_grounded_policy_retrieval():

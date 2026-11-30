@@ -21,7 +21,10 @@ class DocumentLoader:
                 for file in self.folder.rglob("*")
                 if file.is_file() and file.suffix.lower() in self.SUPPORTED_SUFFIXES
             ),
-            key=lambda file: file.relative_to(self.folder).as_posix().casefold(),
+            key=lambda file: (
+                file.relative_to(self.folder).as_posix().casefold(),
+                file.relative_to(self.folder).as_posix(),
+            ),
         )
         for file in files:
             content = file.read_text(encoding="utf-8").strip()
@@ -37,6 +40,4 @@ class DocumentLoader:
                     "content": content,
                 }
             )
-        if not documents:
-            raise ValueError(f"No non-empty Markdown or text documents found in {self.folder}")
         return documents

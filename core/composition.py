@@ -117,11 +117,17 @@ def create_agent(rag_documents_path=None, *, enable_rag=True):
     if not enable_rag:
         rag = None
     elif rag_documents_path is None:
-        rag = RAGPipeline(enable_inference=config.local_rag_inference_enabled)
+        rag = RAGPipeline(
+            enable_inference=config.local_rag_inference_enabled,
+            embedding_model_id=config.rag_embedding_model_id,
+            embedding_model_path=config.rag_embedding_model_path,
+        )
     else:
         rag = RAGPipeline(
             enable_inference=config.local_rag_inference_enabled,
             documents_path=rag_documents_path,
+            embedding_model_id=config.rag_embedding_model_id,
+            embedding_model_path=config.rag_embedding_model_path,
         )
 
     knowledge_sources = KnowledgeSourceRegistry()

@@ -96,9 +96,9 @@ class Planner:
         if re.match(r"^(?:what is|what are|who is|where is|when did|define|explain)\b", normalized):
             return Plan(tasks=[Task(
                 id="task-1",
-                description="Retrieve factual information",
+                description="Answer the user's general knowledge question",
                 input={"query": query},
-                metadata={"capability": "retrieval"},
+                metadata={"capability": "model"},
             )])
 
         return None
@@ -285,7 +285,9 @@ Multi-task example:
 
 Field rules:
 - General conversation, greetings, and social messages MUST use capability "model".
-- Generic factual or document questions MUST use capability "retrieval".
+- General knowledge questions MUST use capability "model".
+- Questions about registered policy/reference material MUST use capability
+  "retrieval".
 - An explicitly supported registered workflow MUST use that workflow instead of
   generic retrieval.
 - Arithmetic or another registered operation MUST use capability "tool".

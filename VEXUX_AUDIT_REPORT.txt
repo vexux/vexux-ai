@@ -1509,3 +1509,194 @@ Switch back without changing provider code:
 .\.venv\Scripts\python.exe -m scripts.manual.run_agent `
   --composition synthetic --provider fake
 ```
+
+
+Complete local policy RAG, embedding, and generic-query integration
+===================================================================
+Date: 2026-11-30
+
+Scope and outcome
+-----------------
+- Fixed the synthetic terminal's general-query gate so general questions can
+  reach the selected model, policy questions use local policy RAG,
+  customer-specific operations remain on the supported fraud workflow, and
+  mixed requests retain the operational-evidence-first ordering.
+- Customer identity validation, supported-customer restrictions, actor
+  authorization, deterministic fraud scoring, and operational SQLite/in-memory
+  graph fixtures remain in the synthetic path.
+- RAG is for the fraud policy/reference corpus only. It does not index
+  customer records or calculate fraud risk.
+- No dependencies were installed and no persistent model download or real
+  embedding/model inference was performed.
+
+Verified ModelScope facts
+------------------------
+- The selected embedding model identifier is `BAAI/bge-small-en-v1.5`.
+- ModelScope repository metadata inspected during this task listed the
+  `model.safetensors` artifact (133,466,304 bytes), tokenizer/configuration
+  files, `modules.json`, and `1_Pooling/config.json`; the metadata revision
+  used by the downloader is
+  `160f4d645d32abe3cabc5af6b6b39823eadf3c0e`.
+- The ModelScope metadata declares MIT licensing. The catalog uploader is
+  identified as `Cherrytest`; this confirms the hosted artifact and metadata,
+  not independent BAAI provenance. Review the model card and applicable
+  company licensing/security requirements before use.
+- Environment inspection established Python 3.12.4 in the existing Vexux
+  `.venv`, with ModelScope 1.40.3, PyTorch 2.15.0, and FAISS CPU 1.15.0
+  present. `sentence-transformers` and `torchvision` were absent. This
+  environment was not altered.
+
+Implementation changes
+----------------------
+- Added centralized `RAG_EMBEDDING_MODEL_ID` and
+  `RAG_EMBEDDING_MODEL_PATH` configuration and passed those settings into the
+  existing RAG composition.
+- The embedding model is loaded lazily from
+  `models/embeddings/bge-small-en-v1.5/`, strictly local/offline, and on CPU.
+  Startup does not download the model. Missing dependencies and incomplete
+  local model files raise actionable errors; there is no silent model
+  substitution or online fallback.
+- Added an explicit ModelScope-only downloader pinned to the inspected model
+  revision. It requests only the Sentence-Transformers model/config files,
+  excluding the duplicate `pytorch_model.bin`, verifies the weight size and
+  SHA-256, verifies required files, stages the transfer, and refuses to
+  overwrite an existing destination.
+- RAG document ordering is deterministic. Source, section, and chunk
+  metadata are retained. The pipeline validates one finite embedding per
+  chunk, normalizes vectors consistently, checks FAISS dimensions/counts,
+  applies a similarity threshold, and returns score and source attribution.
+- Grounded policy answers use the configured existing `ModelGateway`.
+  Retrieved text is explicitly treated as untrusted reference material, not
+  instructions; the prompt prohibits invented policy claims and private
+  reasoning disclosure. Generation is deterministic with a 256-token cap.
+  Retrieval and generation errors are distinct. No-context retrieval returns
+  a fixed no-relevant-context answer without calling the model. Citations are
+  based on returned source/section metadata; generated policy correctness is
+  not guaranteed by prompt instructions.
+- Added a diagnostic command that reports dependency/model readiness,
+  actual initialization, dimensions, document/chunk/vector counts, top-k
+  scores, source attribution, and threshold filtering without printing policy
+  contents. Added a separate end-to-end answer smoke command that reports
+  retrieval and generation stages independently.
+- Synthetic mode now enables policy RAG while retaining disposable SQLite
+  fixtures and in-memory graph fixtures. No real Neo4j or MySQL connection is
+  required for the synthetic terminal.
+- `.gitignore` excludes `/models/embeddings/` in addition to the pre-existing
+  GGUF model rules. `git check-ignore` verified the BGE weight path and GGUF
+  model paths are ignored.
+- Updated `.env.example`, setup, architecture, development, and roadmap
+  documentation. No SQLite/Neo4j schema, fraud scoring, RAG policy content,
+  or Qwen3/llama.cpp provider implementation was changed by this task.
+
+Commands
+--------
+Run from the repository root in PowerShell, using the existing `.venv`.
+Dependency commands below are documented for future approved environment
+setup; they were NOT run during this task. Use the organization's approved
+package source and policy for package installation:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install `
+  --index-url https://download.pytorch.org/whl/cpu `
+  torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+The ModelScope download is an explicit operation and was NOT completed as part
+of this implementation:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.download_bge_embedding_model
+```
+
+Set local/offline embedding configuration:
+
+```powershell
+$env:RAG_EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
+$env:RAG_EMBEDDING_MODEL_PATH = "models/embeddings/bge-small-en-v1.5"
+```
+
+Retrieval-only, readiness/quality diagnostics, and end-to-end RAG answer
+commands:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.rag_smoke `
+  "How should investigators assess a shared device?"
+.\.venv\Scripts\python.exe -m scripts.rag_diagnostics `
+  --query "How should investigators assess a shared device?" --top-k 3
+$env:MODEL_PROVIDER = "qwen3"
+.\.venv\Scripts\python.exe -m scripts.rag_answer_smoke `
+  "How should investigators assess a shared device?"
+```
+
+The end-to-end answer command invokes the configured model provider and can
+perform real model inference; it was not run during implementation. Select
+`llama_cpp` instead when its runtime and local GGUF model are available. The
+answer and diagnostic utilities reject customer IDs.
+
+Synthetic interactive terminal:
+
+```powershell
+$env:MODEL_PROVIDER = "qwen3"
+.\.venv\Scripts\python.exe -m scripts.manual.run_agent `
+  --composition synthetic --provider qwen3
+```
+
+Set `--provider fake` for deterministic no-model operation, or
+`--provider llama_cpp` for an already-installed local GGUF provider.
+
+Tests and checks actually run
+-----------------------------
+- Focused RAG, downloader, synthetic terminal, fraud/RAG, diagnostics,
+  planner, fake-provider, Qwen3-provider, llama.cpp-provider, and terminal
+  regressions:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_rag_hardening.py tests\unit\test_rag_pipeline.py tests\unit\test_modelscope_embedding_download.py tests\unit\test_synthetic_terminal.py tests\unit\test_fraud_rag.py tests\unit\test_provider_diagnostics.py tests\unit\test_planner.py tests\unit\test_fake_provider.py tests\unit\test_qwen3_provider.py tests\unit\test_llama_cpp_provider.py tests\unit\test_run_agent.py tests\unit\test_production_runtime.py`
+  Result: **124 passed, 20 warnings**.
+- Available broader suite, excluding live database tests, two test modules
+  blocked by absent optional packages, and the Mistral dotenv composition
+  test which requires the absent `mistralai` package:
+  `.\.venv\Scripts\python.exe -m pytest --ignore=tests\live --ignore=tests\unit\test_mistral_provider.py --ignore=tests\unit\test_training_pipeline.py -k "not test_dotenv_mistral_configuration_selects_mistral_provider"`
+  Result: **481 passed, 1 deselected, 854 warnings**.
+- An unfiltered test run could not complete collection because `mistralai`
+  and `datasets` are not installed in the current `.venv`. Live fraud-database
+  tests additionally require the local Neo4j DBMS; the failed connection was
+  to `127.0.0.1:7687`.
+- Pylance Problems checks on modified Python implementation and test files:
+  **No errors found**.
+- Utility `--help` commands for the downloader, diagnostics, answer smoke,
+  and terminal runner completed successfully without initializing the model.
+- `git diff --check`: passed.
+- No real embedding initialization, FAISS search with BGE weights, ModelGateway
+  answer generation, or real inference was validated.
+
+Download interruption note
+--------------------------
+- While verifying CLI help, the downloader initially had no argument parser,
+  so invoking it with `--help` began a ModelScope transfer instead of showing
+  help. The transfer was stopped promptly after detection. Its temporary
+  staging directory was inspected and removed. No final model directory was
+  created; a subsequent check confirmed no embedding model or staging files
+  remained. The downloader now has a safe `--help` parser, covered by a
+  mocked test. No complete model download or inference took place.
+
+Changed files
+-------------
+- `.env.example`, `.gitignore`, `requirements.txt`
+- `agent/planner.py`
+- `core/composition.py`, `core/config.py`
+- `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/ROADMAP.md`,
+  `docs/SETUP.md`
+- `rag/embedder.py`, `rag/loader.py`, `rag/pipeline.py`,
+  `rag/prompt_builder.py`, `rag/retriever.py`, `rag/vectorstore.py`
+- `scripts/manual/run_agent.py`, `scripts/rag_smoke.py`,
+  `scripts/download_bge_embedding_model.py`, `scripts/rag_diagnostics.py`,
+  `scripts/rag_answer_smoke.py`
+- `tests/unit/test_fraud_rag.py`, `tests/unit/test_production_runtime.py`,
+  `tests/unit/test_provider_diagnostics.py`,
+  `tests/unit/test_rag_hardening.py`,
+  `tests/unit/test_synthetic_terminal.py`,
+  `tests/unit/test_modelscope_embedding_download.py`,
+  `tests/unit/test_rag_pipeline.py`
+- `VEXUX_AUDIT_REPORT.txt` (this report entry)
+
+No commit or push was performed.

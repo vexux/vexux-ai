@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -24,6 +25,10 @@ _SYNTHETIC_ENVIRONMENT = {
     "ENABLE_AUTONOMOUS_DELEGATION": "0",
     "SQL_DATABASE_PATH": "",
 }
+_SYNTHETIC_CUSTOMER_IDS = {"C1001", "C1002", "C2001"}
+_CUSTOMER_ID_PATTERN = re.compile(r"\bC\d+\b", re.IGNORECASE)
+
+
 class TerminalProgressRenderer:
     """Render only lifecycle phases and deduplicated resource milestones."""
 
@@ -398,7 +403,7 @@ def _selected_agent(args):
             overrides[environment] = str(value)
 
     with _temporary_environment(overrides):
-        with create_demo_agent(enable_rag=False) as agent:
+        with create_demo_agent(enable_rag=True) as agent:
             yield agent
 
 
@@ -468,7 +473,10 @@ def _run_terminal(agent, composition_name):
     print("Vexux AI Interactive Terminal")
     print("Type 'exit' or 'quit' to stop. Use '/actor investigator' or '/actor support_user'.")
     if composition_name == "synthetic":
-        print("Synthetic mode: C1001, C1002, and C2001 use temporary SQLite and in-memory graphs; RAG is disabled.")
+        print(
+            "Synthetic mode: customer evidence uses temporary SQLite and "
+            "in-memory graphs; fraud policy questions use local RAG."
+        )
     else:
         print("Resource-aware fraud queries use the real Neo4j and SQLite resources.")
     gateway = getattr(getattr(agent, "execution_manager", None), "model_gateway", None)
@@ -507,17 +515,37 @@ def _run_terminal(agent, composition_name):
         if not query:
             continue
 
-        if composition_name == "synthetic" and not any(
-            customer_id in query.upper()
-            for customer_id in ("C1001", "C1002", "C2001")
-        ):
-            print("Synthetic mode supports only the bundled customers C1001, C1002, and C2001.")
-            continue
+        customer_ids = {
+            customer_id.upper()
+            for customer_id in _CUSTOMER_ID_PATTERN.findall(query)
+        }
+        if composition_name == "synthetic":
+            unsupported_ids = customer_ids - _SYNTHETIC_CUSTOMER_IDS
+            if unsupported_ids:
+                supported = ", ".join(sorted(_SYNTHETIC_CUSTOMER_IDS))
+                print(
+                    "Synthetic fraud operations support only "
+                    f"{supported}; unsupported ID(s): "
+                    f"{', '.join(sorted(unsupported_ids))}."
+                )
+                continue
+            if not customer_ids and re.search(
+                r"\b(?:show|list|find|investigate|compare|transactions?|alerts?|"
+                r"accounts?|connections?|fraud score|suspicious activity)\b",
+                query,
+                re.IGNORECASE,
+            ):
+                print(
+                    "Customer-specific fraud operations require a supported "
+                    "customer ID: C1001, C1002, or C2001."
+                )
+                continue
 
         try:
             agent.resource_router.route(query)
         except ValueError as exc:
             print(f"\nRouting error: {exc}")
+            continue
 
         try:
             result = agent.run(query, session_id=session_id, user_id=actor)
@@ -548,7 +576,7 @@ def _run_terminal(agent, composition_name):
 
 
 def main(argv=None):
-    args = _terminal_arguments(argv)
+    args = _terminal_arguments([] if argv is None else argv)
     if args.composition == "real" and (
         args.provider is not None
         or args.qwen3_model_path is not None
@@ -565,4 +593,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

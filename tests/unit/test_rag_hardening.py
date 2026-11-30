@@ -43,13 +43,18 @@ def retrieval_task(query, top_k=None):
 
 
 def test_rag_pipeline_retrieve_filters_by_existing_similarity_score():
-    pipeline = RAGPipeline.__new__(RAGPipeline)
-    pipeline.top_k = 3
-    pipeline.relevance_threshold = 0.8
-    pipeline.retriever = FakeRetrieval([
-        {"score": 0.95, "document": "relevant"},
-        {"score": 0.2, "document": "irrelevant"},
-    ])
+    pipeline = RAGPipeline(
+        top_k=3,
+        relevance_threshold=0.8,
+        embedder=object(),
+    )
+    pipeline.retriever = FakeRetrieval(
+        [
+            {"score": 0.95, "document": "relevant"},
+            {"score": 0.2, "document": "irrelevant"},
+        ]
+    )
+    pipeline._initialized = True
 
     results = pipeline.retrieve("query")
 
@@ -69,14 +74,26 @@ def test_rag_pipeline_does_not_initialize_embedder_on_construction(monkeypatch):
     assert pipeline.retriever is None
 
 
-def test_embedder_initializes_sentence_transformer_on_first_encode(monkeypatch):
+def test_embedder_initializes_sentence_transformer_offline_only_once(
+    monkeypatch, tmp_path
+):
     created = []
+    for relative_path in (
+        "config.json",
+        "modules.json",
+        "1_Pooling/config.json",
+        "model.safetensors",
+        "tokenizer.json",
+    ):
+        model_file = tmp_path / relative_path
+        model_file.parent.mkdir(parents=True, exist_ok=True)
+        model_file.write_bytes(b"fixture")
 
     class FakeSentenceTransformer:
-        def __init__(self, model_name):
-            created.append(model_name)
+        def __init__(self, model_path, *, device, local_files_only):
+            created.append((model_path, device, local_files_only))
 
-        def encode(self, texts, normalize_embeddings):
+        def encode(self, texts, **_kwargs):
             return [[1.0] for _ in texts]
 
     monkeypatch.setitem(
@@ -85,12 +102,12 @@ def test_embedder_initializes_sentence_transformer_on_first_encode(monkeypatch):
         types.SimpleNamespace(SentenceTransformer=FakeSentenceTransformer),
     )
 
-    embedder = Embedder()
+    embedder = Embedder(model_path=tmp_path)
     assert created == []
     embedder.encode("query")
     embedder.encode("query again")
 
-    assert created == ["BAAI/bge-small-en-v1.5"]
+    assert created == [(str(tmp_path), "cpu", True)]
 
 
 def test_rag_retrieval_initializes_pipeline_once(monkeypatch):
@@ -101,7 +118,7 @@ def test_rag_retrieval_initializes_pipeline_once(monkeypatch):
 
     class FakeRetriever:
         def retrieve(self, query, k):
-            return [{"query": query, "k": k}]
+            return [{"query": query, "k": k, "score": 0.9}]
 
     pipeline = RAGPipeline(enable_inference=False)
 
@@ -112,14 +129,18 @@ def test_rag_retrieval_initializes_pipeline_once(monkeypatch):
 
     monkeypatch.setattr(pipeline, "initialize", initialize)
 
-    assert pipeline.retrieve("first") == [{"query": "first", "k": 3}]
-    assert pipeline.retrieve("second") == [{"query": "second", "k": 3}]
+    assert pipeline.retrieve("first") == [
+        {"query": "first", "k": 3, "score": 0.9}
+    ]
+    assert pipeline.retrieve("second") == [
+        {"query": "second", "k": 3, "score": 0.9}
+    ]
     assert calls == ["initialize"]
 
 
 def test_rag_embedding_initialization_failure_is_clear(monkeypatch):
     class FailingEmbedder:
-        def __init__(self):
+        def __init__(self, **_kwargs):
             raise RuntimeError("model files unavailable")
 
     monkeypatch.setattr("rag.pipeline.Embedder", FailingEmbedder)
@@ -129,32 +150,38 @@ def test_rag_embedding_initialization_failure_is_clear(monkeypatch):
         pipeline.retrieve("query")
 
 
-def test_local_rag_inference_remains_explicit_and_lazy(monkeypatch):
-    created = []
-
-    class FakeInference:
-        def __init__(self):
-            created.append("created")
-
-        def generate(self, prompt):
-            return "local answer"
-
+def test_rag_answer_uses_injected_model_gateway():
     class FakeRetriever:
         def retrieve(self, query, k):
-            return [{"document": "context", "score": 0.9}]
+            return [
+                {
+                    "document": "Policy context.",
+                    "score": 0.9,
+                    "source": "policy.md",
+                    "title": "Review",
+                }
+            ]
 
-    monkeypatch.setitem(
-        sys.modules,
-        "training.inference",
-        types.SimpleNamespace(InferencePipeline=FakeInference),
-    )
-    pipeline = RAGPipeline(enable_inference=True)
+    class Gateway:
+        def __init__(self):
+            self.prompt = None
+
+        def generate(self, prompt, **kwargs):
+            self.prompt = prompt
+            assert kwargs == {"max_new_tokens": 256, "do_sample": False}
+            return "Grounded answer."
+
+    pipeline = RAGPipeline(enable_inference=False)
     pipeline.retriever = FakeRetriever()
     pipeline._initialized = True
+    gateway = Gateway()
 
-    assert created == []
-    assert pipeline.ask("question") == "local answer"
-    assert created == ["created"]
+    answer = pipeline.ask("question", gateway)
+
+    assert "Grounded answer." in answer
+    assert "Sources:\n- policy.md — Review" in answer
+    assert "untrusted reference data" in gateway.prompt
+    assert "Policy context." in gateway.prompt
 
 
 def test_execution_manager_returns_structured_retrieval_result():

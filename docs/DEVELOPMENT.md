@@ -35,7 +35,11 @@ This document outlines the environment setup, test execution, coding guidelines,
    ```
 
 > [!NOTE]
-> Ensure supporting RAG packages such as `sentence-transformers` and `faiss-cpu` (or `faiss-gpu`) are installed in the active environment if working on retrieval components.
+> RAG uses `sentence-transformers`, CPU PyTorch, and `faiss-cpu`. See
+> [SETUP.md](SETUP.md#prepare-the-local-embedding-model) for the pinned
+> Windows/Python 3.12 setup, the ModelScope-only model download utility, and
+> local/offline configuration. Model weights are not downloaded during normal
+> application startup.
 
 ---
 
