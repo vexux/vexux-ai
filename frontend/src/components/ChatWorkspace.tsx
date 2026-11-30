@@ -6,6 +6,15 @@ import InvestigationReport from './InvestigationReport'
 
 interface Message { id: string; role: 'user' | 'assistant'; text?: string; response?: FraudResponse }
 
+function finalRequestOutcome(response: FraudResponse) {
+  const event = [...response.trace].reverse().find((item) =>
+    item.event_type === 'request_completed' &&
+    item.request_id === response.request_id &&
+    typeof item.status === 'string'
+  )
+  return typeof event?.status === 'string' ? event.status : undefined
+}
+
 const starters = [
   'Investigate a customer',
   'Find suspicious transaction patterns',
@@ -66,6 +75,11 @@ export default function ChatWorkspace() {
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>Vexux Investigator</div>
                     {message.text && <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.text}</div>}
+                    {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
+                      <p role="status" className="mt-2 text-xs font-medium text-slate-500">
+                        Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
+                      </p>
+                    )}
                     {message.response?.investigation && (
                       <InvestigationReport
                         report={message.response.investigation}

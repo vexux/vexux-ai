@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import logging
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app, get_agent, get_real_agent
@@ -280,6 +281,10 @@ def test_fraud_investigation_endpoint_uses_registered_real_workflow(monkeypatch)
         assert body["investigation"]["summary"]["risk_assessment"] == "high"
         assert body["investigation"]["deterministic_assessment"] is True
         assert body["investigation"]["narrative"]["deterministic_assessment"] is True
+        outcome = body["investigation"]["activity"][-1]
+        assert outcome["event_type"] == "request_completed"
+        assert outcome["status"] == "completed"
+        assert outcome["stage"] == "Request outcome"
         assert body["metadata"]["workflow"] == "fraud_investigation"
     finally:
         app.dependency_overrides.clear()
@@ -334,6 +339,9 @@ def test_fraud_investigation_endpoint_reports_partial_graph_evidence(monkeypatch
         assert body["investigation"]["summary"]["risk_assessment"] is None
         assert body["investigation"]["deterministic_assessment"] is False
         assert body["investigation"]["narrative"]["deterministic_assessment"] is False
+        outcome = body["investigation"]["activity"][-1]
+        assert outcome["event_type"] == "request_completed"
+        assert outcome["status"] == "partial"
         assert "fraud_graph evidence is unavailable" in " ".join(
             body["investigation"]["narrative"]["limitations"]
         )
@@ -383,6 +391,7 @@ def test_investigation_payload_exposes_only_recorded_sanitized_activity_fields()
         trace=[
             {
                 "event_type": "step_execution",
+                "request_id": "request-activity",
                 "timestamp": "2026-01-01T00:00:00Z",
                 "status": "completed",
                 "task_id": "transactions",
@@ -390,7 +399,12 @@ def test_investigation_payload_exposes_only_recorded_sanitized_activity_fields()
                 "duration_ms": 12.5,
                 "metadata": {"password": "[REDACTED]", "raw_content": "must not be copied"},
             },
-            {"metadata": {"event_type": "fabricated"}},
+            {
+                "event_type": "request_completed",
+                "request_id": "another-request",
+                "status": "failed",
+            },
+            {"request_id": "request-activity", "metadata": {"event_type": "fabricated"}},
         ],
     )
 
@@ -404,6 +418,50 @@ def test_investigation_payload_exposes_only_recorded_sanitized_activity_fields()
         "duration_ms": 12.5,
     }]
     assert "raw_content" not in str(payload["activity"])
+
+
+@pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
+def test_investigation_activity_preserves_request_outcome_status(outcome):
+    import api.main as main_module
+
+    activity = main_module._investigation_activity(
+        [{
+            "event_type": "request_completed",
+            "request_id": "request-outcome",
+            "status": outcome,
+            "timestamp": "2026-11-30T00:00:00Z",
+            "metadata": {"secret": "must not be exposed"},
+        }],
+        "request-outcome",
+    )
+
+    assert activity == [{
+        "event_type": "request_completed",
+        "stage": "Request outcome",
+        "timestamp": "2026-11-30T00:00:00Z",
+        "status": outcome,
+    }]
+
+
+def test_failed_investigation_response_contains_correlated_final_outcome(monkeypatch):
+    import api.main as main_module
+
+    def fail_composition():
+        raise RuntimeError("internal setup details")
+
+    monkeypatch.setattr(main_module, "get_real_agent", fail_composition)
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001", "session_id": "session-failed"},
+    )
+
+    body = response.json()
+    final_event = body["trace"][-1]
+    assert response.status_code == 200
+    assert final_event["event_type"] == "request_completed"
+    assert final_event["request_id"] == body["request_id"]
+    assert final_event["status"] == "failed"
+    assert "internal setup details" not in str(body["trace"])
 
 
 def test_missing_customer_id_is_rejected_for_investigation(monkeypatch):

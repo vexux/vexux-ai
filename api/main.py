@@ -237,18 +237,27 @@ def _parse_evidence_content(content: str) -> Any:
             return None
 
 
-def _investigation_activity(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _investigation_activity(
+    trace: list[dict[str, Any]],
+    request_id: str,
+) -> list[dict[str, Any]]:
     """Project sanitized audit events into a compact, evidence-backed timeline."""
     activity = []
     for event in trace:
         if not isinstance(event, dict):
+            continue
+        if event.get("request_id") != request_id:
             continue
         event_type = event.get("event_type")
         if not isinstance(event_type, str) or not event_type:
             continue
         item = {
             "event_type": event_type,
-            "stage": event_type.replace("_", " ").replace(".", " ").capitalize(),
+            "stage": (
+                "Request outcome"
+                if event_type == "request_completed"
+                else event_type.replace("_", " ").replace(".", " ").capitalize()
+            ),
         }
         for field in (
             "timestamp",
@@ -261,7 +270,7 @@ def _investigation_activity(trace: list[dict[str, Any]]) -> list[dict[str, Any]]
             value = event.get(field)
             if value is not None:
                 item[field] = value
-        activity.append(item)
+        activity.append(redact_sensitive_data(item))
     return activity
 
 
@@ -346,7 +355,7 @@ def _build_investigation_payload(
             and payload["risk_assessment"] is not None
         ),
         "request_id": request_id,
-        "activity": _investigation_activity(trace or []),
+        "activity": _investigation_activity(trace or [], request_id),
     }
 
 
@@ -406,6 +415,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
     request_id = str(uuid.uuid4())
     session_id = payload.session_id or str(uuid.uuid4())
     actor = payload.user_id or "investigator"
+    emit_audit(make_event(
+        "request_started",
+        request_id=request_id,
+        session_id=session_id,
+        status="started",
+        metadata={"endpoint": "fraud_investigate"},
+    ))
     try:
         real_agent = get_real_agent()
     except Exception as exc:
@@ -416,34 +432,27 @@ def investigate_fraud(payload: FraudInvestigationRequest):
     if customer_id is None and payload.session_id:
         customer_id = _session_customer_ids.get(payload.session_id)
 
-    emit_audit(make_event("request_started", request_id=request_id, session_id=session_id, status="started", metadata={"endpoint": "fraud_investigate", "customer_id": customer_id}))
-
     if customer_id:
         _session_customer_ids[session_id] = customer_id
-        workflow = real_agent.workflow_registry.get("fraud_investigation")
         context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
         try:
+            workflow = real_agent.workflow_registry.get("fraud_investigation")
             result = workflow.execute(
                 {"workflow": "fraud_investigation", "query": payload.query, "query_kind": "investigation", "customer_id": customer_id},
                 context,
             )
         except PermissionError as exc:
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "authorization"}))
             return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id))
         except WorkflowExecutionError as exc:
             emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": exc.failure_category}))
             return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id), metadata={"failure_category": exc.failure_category, "authoritative": exc.authoritative, "retryable": exc.retryable})
         except Exception:
             logger.exception("api.fraud.unhandled_error", extra={"request_id": request_id, "session_id": session_id})
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "infrastructure"}))
             return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Fraud investigation could not be completed because the required fraud data source is unavailable.", trace=_serialize_trace(request_id), metadata={"failure_category": "infrastructure", "authoritative": True, "retryable": False})
 
         rag_references = _retrieve_rag_references(real_agent, payload.query)
-        trace = _serialize_trace(request_id)
-        investigation = _build_investigation_payload(
-            result,
-            request_id,
-            rag_references,
-            trace,
-        )
         if result.status == "partial":
             failed_resources = result.unavailable_resources
             error = (
@@ -462,6 +471,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
                     "failed_resources": failed_resources,
                 },
             ))
+            trace = _serialize_trace(request_id)
+            investigation = _build_investigation_payload(
+                result,
+                request_id,
+                rag_references,
+                trace,
+            )
             return FraudInvestigationResponse(
                 request_id=request_id,
                 session_id=session_id,
@@ -480,9 +496,17 @@ def investigate_fraud(payload: FraudInvestigationRequest):
                 },
             )
         emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="completed", metadata={"endpoint": "fraud_investigate", "customer_id": customer_id}))
+        trace = _serialize_trace(request_id)
+        investigation = _build_investigation_payload(
+            result,
+            request_id,
+            rag_references,
+            trace,
+        )
         return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=True, investigation=investigation, trace=trace, metadata={"workflow": "fraud_investigation", "selected_mode": "workflow", "status": result.status})
 
     if re.search(r"\b(investigate|investigation|suspicious|customer)\b", payload.query, re.IGNORECASE):
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "missing_customer"}))
         return FraudInvestigationResponse(
             request_id=request_id,
             session_id=session_id,
@@ -494,6 +518,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
         )
 
     response = real_agent.run(payload.query, session_id=session_id, user_id=actor, request_id=request_id)
+    emit_audit(make_event(
+        "request_completed",
+        request_id=request_id,
+        session_id=session_id,
+        status="completed" if response.success else "failed",
+        metadata={"endpoint": "fraud_investigate"},
+    ))
     rag_references = _extract_rag_references(response.output)
     trace = [_serialize_trace(request_id) if False else redact_sensitive_data(asdict(item) if hasattr(item, "__dataclass_fields__") else item) for item in (response.trace or [])]
     return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=response.metadata.get("user_id") or actor, success=response.success, output=redact_sensitive_data(response.output), rag_references=rag_references, trace=trace, error=redact_sensitive_data(response.error), metadata=redact_sensitive_data(response.metadata))

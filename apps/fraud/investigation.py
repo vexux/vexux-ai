@@ -38,8 +38,16 @@ class FraudInvestigationService:
             raise PermissionError(f"Unauthorized access to {resource_type}: {resource_name}")
 
     @staticmethod
-    def _add_graph_evidence(evidence: EvidenceSet, source: str, value: Any, kind: str) -> None:
-        evidence.add(Evidence(source, str(value), kind))
+    def _add_graph_evidence(
+        evidence: EvidenceSet,
+        source: str,
+        value: Any,
+        kind: str,
+        *,
+        step_id: str | None = None,
+    ) -> None:
+        metadata = {"step_id": step_id} if step_id else {}
+        evidence.add(Evidence(source, str(value), kind, metadata))
 
     def build_result(
         self,
@@ -90,13 +98,40 @@ class FraudInvestigationService:
         ]
         findings: list[str] = []
         signals: list[str] = []
+        finding_details: dict[str, dict[str, Any]] = {}
+
+        def add_finding(
+            text: str,
+            signal: str,
+            supporting_steps: list[str],
+            *,
+            classification: str = "recorded_observation",
+            interpretation: str | None = None,
+        ) -> None:
+            signals.append(signal)
+            findings.append(text)
+            details: dict[str, Any] = {
+                "classification": classification,
+                "supporting_steps": supporting_steps,
+            }
+            if interpretation:
+                details["interpretation"] = interpretation
+            finding_details[text] = details
+
         high_alerts = [alert for alert in alerts if alert.severity == "high" and alert.status == "open"]
         if high_alerts:
-            signals.append("open_high_severity_alerts")
-            findings.append(f"{len(high_alerts)} open high-severity fraud alert(s) are associated with the customer.")
+            add_finding(
+                f"{len(high_alerts)} open high-severity fraud alert(s) are associated with the customer.",
+                "open_high_severity_alerts",
+                ["alerts"],
+            )
         if len(transactions) >= 2 and sum(transaction.amount for transaction in transactions) > 2000:
-            signals.append("elevated_transaction_activity")
-            findings.append("Transaction activity exceeds the deterministic investigation threshold.")
+            add_finding(
+                "Transaction activity exceeds the deterministic investigation threshold.",
+                "elevated_transaction_activity",
+                ["transactions"],
+                classification="deterministic_signal",
+            )
         shared_device = any(
             str(item.get("relationship", {}).get("type", "")).upper()
             in {"SHARES_DEVICE_WITH", "SHARED_DEVICE", "LINKED_TO"}
@@ -104,11 +139,21 @@ class FraudInvestigationService:
             if item.get("relationship")
         )
         if shared_device:
-            signals.append("shared_device_relationship")
-            findings.append("The customer is connected to another customer through a shared device.")
+            add_finding(
+                "The customer is connected to another customer through a shared device.",
+                "shared_device_relationship",
+                ["fraud_context", "related_entities"],
+                interpretation=(
+                    "A shared-device relationship is an investigative lead, "
+                    "not proof of fraud."
+                ),
+            )
         if investigations:
-            signals.append("active_investigation")
-            findings.append("An investigation record is associated with the customer.")
+            add_finding(
+                "An investigation record is associated with the customer.",
+                "active_investigation",
+                ["investigations"],
+            )
         risk = "high" if len(signals) >= 2 or high_alerts else "medium" if signals else "low"
         return InvestigationResult(
             subject=subject,
@@ -116,6 +161,7 @@ class FraudInvestigationService:
             risk_assessment=risk,
             supporting_evidence=evidence,
             contributing_signals=signals,
+            finding_details=finding_details,
             resources_consulted=list(dict.fromkeys(resources_consulted or [])),
             metadata={
                 "transaction_count": len(transactions),
@@ -153,6 +199,12 @@ class FraudInvestigationService:
             findings=[
                 "Investigation is incomplete because required Neo4j graph evidence is unavailable."
             ],
+            finding_details={
+                "Investigation is incomplete because required Neo4j graph evidence is unavailable.": {
+                    "classification": "source_availability",
+                    "supporting_steps": [],
+                }
+            },
             risk_assessment=None,
             supporting_evidence=evidence,
             resources_consulted=list(dict.fromkeys(resources_consulted)),
@@ -198,9 +250,11 @@ class FraudInvestigationService:
             key: business_db.retrieve(query, parameters=(customer_id,))
             for key, query in query_rows
         }
-        for rows in sqlite_rows.values():
+        for step_id, rows in sqlite_rows.items():
             for row in rows:
-                self._add_graph_evidence(evidence, "business_db", row, "structured_data")
+                self._add_graph_evidence(
+                    evidence, "business_db", row, "structured_data", step_id=step_id
+                )
 
         graph_availability = {
             "customer_graph": "not_checked",
@@ -214,7 +268,8 @@ class FraudInvestigationService:
             graph_availability["customer_graph"] = "available"
             consulted.append("customer_graph")
             self._add_graph_evidence(
-                evidence, "customer_graph", customer_node, "graph_node"
+                evidence, "customer_graph", customer_node, "graph_node",
+                step_id="resolve_subject",
             )
             customer_neighbors = customer_graph.get_neighbors(
                 customer_id,
@@ -222,7 +277,8 @@ class FraudInvestigationService:
             )
             for item in customer_neighbors:
                 self._add_graph_evidence(
-                    evidence, "customer_graph", item, "graph_relationship"
+                    evidence, "customer_graph", item, "graph_relationship",
+                    step_id="customer_context",
                 )
         except KeyError as exc:
             if "Node not found" in str(exc):
@@ -259,7 +315,8 @@ class FraudInvestigationService:
             consulted.append("fraud_graph")
             for item in fraud_neighbors:
                 self._add_graph_evidence(
-                    evidence, "fraud_graph", item, "graph_relationship"
+                    evidence, "fraud_graph", item, "graph_relationship",
+                    step_id="fraud_context",
                 )
         except Exception:
             graph_availability["fraud_graph"] = "unavailable"
@@ -305,16 +362,25 @@ class FraudInvestigationService:
         customer_graph = self.graph_registry.get("customer_graph")
         customer_node = customer_graph.get_node(customer_id)
         consulted.append("customer_graph")
-        self._add_graph_evidence(evidence, "customer_graph", customer_node, "graph_node")
+        self._add_graph_evidence(
+            evidence, "customer_graph", customer_node, "graph_node",
+            step_id="resolve_subject",
+        )
         customer_neighbors = customer_graph.get_neighbors(customer_id, direction="both")
         for item in customer_neighbors:
-            self._add_graph_evidence(evidence, "customer_graph", item, "graph_relationship")
+            self._add_graph_evidence(
+                evidence, "customer_graph", item, "graph_relationship",
+                step_id="customer_context",
+            )
 
         fraud_graph = self.graph_registry.get("fraud_graph")
         fraud_neighbors = fraud_graph.get_neighbors(customer_id, direction="both")
         consulted.append("fraud_graph")
         for item in fraud_neighbors:
-            self._add_graph_evidence(evidence, "fraud_graph", item, "graph_relationship")
+            self._add_graph_evidence(
+                evidence, "fraud_graph", item, "graph_relationship",
+                step_id="fraud_context",
+            )
 
         business_db = self.source_registry.get("business_db")
         transaction_rows = business_db.retrieve(
@@ -333,8 +399,15 @@ class FraudInvestigationService:
             parameters=(customer_id,),
         )
         consulted.append("business_db")
-        for row in transaction_rows + alert_rows + investigation_rows:
-            self._add_graph_evidence(evidence, "business_db", row, "structured_data")
+        for step_id, rows in (
+            ("transactions", transaction_rows),
+            ("alerts", alert_rows),
+            ("investigations", investigation_rows),
+        ):
+            for row in rows:
+                self._add_graph_evidence(
+                    evidence, "business_db", row, "structured_data", step_id=step_id
+                )
 
         return self.build_result(
             customer_node,

@@ -1750,6 +1750,75 @@ Remaining limitations
   inference or production database connectivity.
 - No dependencies were installed. No commit or push was performed.
 
+Vexux-AI Phase 1.1: Investigation Report Corrections
+====================================================
+Date: 2026-11-30
+Branch: `prod`
+
+Review findings and changes
+---------------------------
+- Risk explanations now describe the deterministic rules implemented in
+  `apps/fraud/investigation.py`: HIGH is triggered by two or more contributing
+  signals or at least one open high-severity alert; MEDIUM requires at least
+  one contributing signal when neither HIGH condition applies; LOW means no
+  contributing signals. The narrative only explains the workflow's recorded
+  result; it does not call an LLM or change scoring.
+- Removed provenance inference based on matching `findings[index]` to
+  `contributing_signals[index]`. Findings produced by the deterministic
+  investigation service now carry explicit details keyed by finding text,
+  including classification, supporting workflow step IDs, and any caveat.
+  Evidence records are tagged with those step IDs. The narrative attributes a
+  source only when the associated step matches; unmatched findings are shown
+  as unclassified and without source attribution.
+- Request-correlation is enforced when projecting audit events into the
+  report timeline. The fraud endpoint now emits a request-start event early
+  and records a final request-completed event with completed, partial, or
+  failed status before serializing the trace. Timeline output includes only
+  approved event fields and is redacted. Failed requests without a structured
+  investigation report show the final request outcome in the chat UI.
+- The report UI now renders backend observation classifications and labels
+  interpretation/caveat text separately. Shared-device relationships remain
+  qualified as investigative leads, not proof of fraud.
+
+Validation actually run
+-----------------------
+- Backend command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_fraud_investigation.py tests\unit\test_api.py tests\unit\test_fraud_workflow.py tests\unit\test_fraud_real_composition.py tests\unit\test_fraud_presentation_and_failure.py -q`
+  Result: **80 passed, 375 warnings** in 13.11 seconds. Tests include risk
+  rule explanations and their HIGH trigger alternatives, finding order /
+  missing / additional finding provenance, partial-result classification,
+  and request-correlated completed/partial/failed timeline outcomes.
+- Frontend command (from `frontend/`): `npm run build`
+  Result: **passed**; TypeScript project build and Vite production build
+  completed successfully.
+- Pylance Problems checks on modified Python implementation and test files:
+  **no errors found**.
+- `git diff --check`: **passed**.
+- The 375 test warnings are existing `datetime.utcnow()` deprecation warnings
+  in audit timestamp code and were not part of this change.
+
+Changed files
+-------------
+- `api/main.py`
+- `apps/fraud/domain.py`
+- `apps/fraud/investigation.py`
+- `frontend/src/components/ChatWorkspace.tsx`
+- `frontend/src/components/InvestigationReport.tsx`
+- `tests/unit/test_api.py`
+- `tests/unit/test_fraud_investigation.py`
+- `VEXUX_AUDIT_REPORT.txt` (this entry)
+
+Remaining limitations and concerns
+----------------------------------
+- Findings without a matching explicit supporting-step association receive no
+  source attribution by design. The association map is constructed with the
+  deterministic findings; future findings should add their own mapping rather
+  than relying on list order.
+- Validation used the focused automated test suite and a production frontend
+  build. No live database-backed investigation or browser-based visual test
+  was performed.
+- No dependencies were installed, and no commit or push was performed.
+
 Files changed for this task
 ---------------------------
 - `api/main.py`

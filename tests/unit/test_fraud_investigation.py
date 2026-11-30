@@ -91,6 +91,20 @@ def test_complete_narrative_uses_only_recorded_facts_and_qualifies_shared_device
             "open_high_severity_alerts",
             "shared_device_relationship",
         ],
+        finding_details={
+            "1 open high-severity fraud alert is associated with the customer.": {
+                "classification": "recorded_observation",
+                "supporting_steps": ["alerts"],
+            },
+            "The customer is connected to another customer through a shared device.": {
+                "classification": "recorded_observation",
+                "supporting_steps": ["fraud_context"],
+                "interpretation": (
+                    "A shared-device relationship is an investigative lead, "
+                    "not proof of fraud."
+                ),
+            },
+        },
     )
 
     narrative = result.as_dict()["narrative"]
@@ -98,12 +112,105 @@ def test_complete_narrative_uses_only_recorded_facts_and_qualifies_shared_device
     assert narrative["deterministic_assessment"] is True
     assert narrative["headline"] == "C1001 investigation completed - HIGH risk"
     assert narrative["risk_explanation"].startswith(
-        "The deterministic investigation workflow classified this case as HIGH."
+        "The deterministic rule assigns HIGH risk"
     )
+    assert "two or more contributing signals (2 recorded)" in narrative["risk_explanation"]
+    assert "at least one open high-severity alert" in narrative["risk_explanation"]
     assert narrative["key_observations"][0]["evidence_sources"] == ["business_db"]
     assert narrative["key_observations"][1]["evidence_sources"] == ["fraud_graph"]
+    assert narrative["key_observations"][1]["classification"] == "recorded_observation"
     assert "not proof of fraud" in narrative["key_observations"][1]["interpretation"]
     assert narrative["recommended_follow_up"]
+
+
+def test_finding_provenance_is_explicit_and_independent_of_finding_order():
+    alert_finding = "An open high-severity alert was recorded."
+    graph_finding = "A shared-device relationship was recorded."
+    unmatched_finding = "An additional finding has no provenance association."
+    result = InvestigationResult(
+        Customer("C1001"),
+        findings=[graph_finding, alert_finding, unmatched_finding],
+        risk_assessment="high",
+        supporting_evidence=EvidenceSet(items=[
+            Evidence("fraud_graph", "relationship details", "graph_relationship", {"step_id": "fraud_context"}),
+            Evidence("business_db", "alert details", "structured_data", {"step_id": "alerts"}),
+            Evidence("unrelated_source", "unrelated details", "structured_data", {"step_id": "transactions"}),
+        ]),
+        contributing_signals=["shared_device_relationship", "open_high_severity_alerts"],
+        finding_details={
+            alert_finding: {
+                "classification": "recorded_observation",
+                "supporting_steps": ["alerts"],
+            },
+            graph_finding: {
+                "classification": "recorded_observation",
+                "supporting_steps": ["fraud_context"],
+                "interpretation": "Investigative lead, not proof of fraud.",
+            },
+        },
+    )
+
+    observations = result.to_narrative()["key_observations"]
+
+    assert observations[0]["text"] == graph_finding
+    assert observations[0]["evidence_sources"] == ["fraud_graph"]
+    assert observations[0]["classification"] == "recorded_observation"
+    assert observations[1]["text"] == alert_finding
+    assert observations[1]["evidence_sources"] == ["business_db"]
+    assert observations[2] == {
+        "text": unmatched_finding,
+        "classification": "unclassified",
+    }
+
+    result.findings.remove(alert_finding)
+    remaining = result.to_narrative()["key_observations"]
+    assert [item["text"] for item in remaining] == [graph_finding, unmatched_finding]
+    assert all("business_db" not in item.get("evidence_sources", []) for item in remaining)
+
+
+@pytest.mark.parametrize(
+    ("signals", "expected_trigger"),
+    [
+        (
+            ["open_high_severity_alerts"],
+            "at least one open high-severity alert",
+        ),
+        (
+            ["elevated_transaction_activity", "active_investigation"],
+            "two or more contributing signals (2 recorded)",
+        ),
+    ],
+)
+def test_high_risk_explanation_names_the_trigger_that_met_the_or_rule(
+    signals, expected_trigger
+):
+    explanation = InvestigationResult(
+        Customer("C1001"),
+        risk_assessment="high",
+        contributing_signals=signals,
+    ).to_narrative()["risk_explanation"]
+
+    assert expected_trigger in explanation
+
+
+@pytest.mark.parametrize(
+    ("risk", "signals", "expected_explanation"),
+    [
+        ("medium", ["elevated_transaction_activity"], "deterministic rule assigns MEDIUM risk"),
+        ("low", [], "deterministic rule assigns LOW risk when no contributing signals are present"),
+    ],
+)
+def test_narrative_explains_medium_and_low_deterministic_risk(
+    risk, signals, expected_explanation
+):
+    narrative = InvestigationResult(
+        Customer("C1001"),
+        risk_assessment=risk,
+        contributing_signals=signals,
+    ).to_narrative()
+
+    assert expected_explanation in narrative["risk_explanation"]
+    assert "deterministic" in narrative["risk_explanation"].lower()
 
 
 @pytest.mark.parametrize(
@@ -119,6 +226,12 @@ def test_partial_narrative_omits_risk_and_reports_missing_source(
     result = InvestigationResult(
         Customer("C1001"),
         findings=["Investigation evidence is incomplete."],
+        finding_details={
+            "Investigation evidence is incomplete.": {
+                "classification": "source_availability",
+                "supporting_steps": [],
+            }
+        },
         risk_assessment=None,
         status="partial",
         evidence_availability={
@@ -143,6 +256,8 @@ def test_partial_narrative_omits_risk_and_reports_missing_source(
     )
     assert any(expected_limitation in item for item in narrative["limitations"])
     assert narrative["recommended_follow_up"]
+    assert narrative["key_observations"][0]["classification"] == "source_availability"
+    assert "evidence_sources" not in narrative["key_observations"][0]
 
 
 def test_narrative_handles_empty_findings_without_inventing_customer_observations():
@@ -160,7 +275,7 @@ def test_narrative_handles_empty_findings_without_inventing_customer_observation
         "The investigation request was scoped to customer C1001.",
         "The workflow returned no findings.",
     ]
-    assert "No contributing signals were recorded." in narrative["risk_explanation"]
+    assert "no contributing signals." in narrative["risk_explanation"]
     assert narrative["deterministic_assessment"] is True
 
 
@@ -174,6 +289,19 @@ def test_investigation_correlates_seeded_suspicious_signals_and_evidence():
     assert {"open_high_severity_alerts", "elevated_transaction_activity", "shared_device_relationship", "active_investigation"} <= set(result.contributing_signals)
     assert result.resources_consulted == ["customer_graph", "fraud_graph", "business_db"]
     assert {"customer_graph", "fraud_graph", "business_db"} <= set(result.supporting_evidence.sources())
+    observations = {
+        observation["text"]: observation
+        for observation in result.to_narrative()["key_observations"]
+    }
+    assert observations[
+        "1 open high-severity fraud alert(s) are associated with the customer."
+    ]["evidence_sources"] == ["business_db"]
+    assert observations[
+        "The customer is connected to another customer through a shared device."
+    ]["evidence_sources"] == ["fraud_graph"]
+    assert observations[
+        "Transaction activity exceeds the deterministic investigation threshold."
+    ]["classification"] == "deterministic_signal"
 
 
 def test_authorization_denies_fraud_graph_before_fraud_execution():

@@ -143,6 +143,7 @@ class InvestigationResult:
         }
     )
     unavailable_resources: list[str] = field(default_factory=list)
+    finding_details: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.status not in {"complete", "partial"}:
@@ -204,39 +205,59 @@ class InvestigationResult:
                 "required evidence is incomplete."
             )
 
-        signal_labels = {
-            "open_high_severity_alerts": "Open high-severity alerts",
-            "elevated_transaction_activity": "Elevated transaction activity",
-            "shared_device_relationship": "Shared-device relationship",
-            "active_investigation": "An associated investigation record",
-        }
-        signal_descriptions = [
-            signal_labels.get(signal, signal.replace("_", " ").capitalize())
-            for signal in self.contributing_signals
-        ]
-        if complete_assessment and signal_descriptions:
-            risk_explanation += (
-                " Recorded contributing signals: "
-                + ", ".join(signal_descriptions)
-                + "."
-            )
-        elif complete_assessment:
-            risk_explanation += " No contributing signals were recorded."
+
+        signal_count = len(self.contributing_signals)
+        open_high_alert = "open_high_severity_alerts" in self.contributing_signals
+        if complete_assessment and self.risk_assessment == "high":
+            high_reasons = []
+            if signal_count >= 2:
+                high_reasons.append(
+                    f"two or more contributing signals ({signal_count} recorded)"
+                )
+            if open_high_alert:
+                high_reasons.append("at least one open high-severity alert")
+            if high_reasons:
+                risk_explanation = (
+                    "The deterministic rule assigns HIGH risk when there are two or more contributing "
+                    "signals or at least one open high-severity alert. This result "
+                    "met the rule through these recorded trigger(s): "
+                    + "; ".join(high_reasons)
+                    + "."
+                )
+            else:
+                risk_explanation = (
+                    "The workflow recorded HIGH risk, but the available signal "
+                    "details do not identify which HIGH-risk rule was met."
+                )
+        elif complete_assessment and self.risk_assessment == "medium":
+            if signal_count >= 1 and not open_high_alert:
+                risk_explanation = (
+                    "The deterministic rule assigns MEDIUM risk when at least one contributing signal "
+                    "is present and neither HIGH-risk condition applies. This result "
+                    f"recorded {signal_count} contributing signal(s) and no "
+                    "open-high-severity-alert signal."
+                )
+            else:
+                risk_explanation = (
+                    "The workflow recorded MEDIUM risk, but the available signal "
+                    "details do not explain why the HIGH-risk conditions did not apply."
+                )
+        elif complete_assessment and self.risk_assessment == "low":
+            if signal_count == 0:
+                risk_explanation = (
+                    "The deterministic rule assigns LOW risk when no contributing signals are present. "
+                    "This result recorded no contributing signals."
+                )
+            else:
+                risk_explanation = (
+                    "The workflow recorded LOW risk, but also recorded contributing "
+                    "signals; the available result does not explain this mismatch."
+                )
 
         key_observations = []
-        signal_evidence_steps = {
-            "open_high_severity_alerts": {"alerts"},
-            "elevated_transaction_activity": {"transactions"},
-            "shared_device_relationship": {"fraud_context", "related_entities"},
-            "active_investigation": {"investigations"},
-        }
-        for index, finding in enumerate(self.findings):
-            signal = (
-                self.contributing_signals[index]
-                if index < len(self.contributing_signals)
-                else None
-            )
-            matching_steps = signal_evidence_steps.get(signal, set())
+        for finding in self.findings:
+            details = self.finding_details.get(finding, {})
+            matching_steps = set(details.get("supporting_steps", []))
             evidence_sources = list(dict.fromkeys(
                 item.source
                 for item in self.supporting_evidence.items
@@ -244,15 +265,12 @@ class InvestigationResult:
             ))
             observation = {
                 "text": finding,
-                "classification": "observed",
+                "classification": details.get("classification", "unclassified"),
             }
             if evidence_sources:
                 observation["evidence_sources"] = evidence_sources
-            if signal == "shared_device_relationship":
-                observation["interpretation"] = (
-                    "A shared-device relationship is an investigative lead, "
-                    "not proof of fraud."
-                )
+            if details.get("interpretation"):
+                observation["interpretation"] = details["interpretation"]
             key_observations.append(observation)
 
         limitations = []

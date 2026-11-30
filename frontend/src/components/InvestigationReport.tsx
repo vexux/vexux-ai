@@ -43,6 +43,15 @@ const signalLabels: Record<string, string> = {
   active_investigation: 'Associated investigation record',
 }
 
+const observationLabels: Record<string, string> = {
+  recorded_observation: 'Recorded observation',
+  deterministic_signal: 'Deterministic signal',
+  investigative_hypothesis: 'Investigative hypothesis',
+  interpretation: 'Interpretation',
+  source_availability: 'Source availability',
+  unclassified: 'Unclassified',
+}
+
 function value(record: Record<string, unknown>, keys: string[]) {
   for (const key of keys) {
     if (record[key] !== undefined && record[key] !== null && record[key] !== '') {
@@ -181,7 +190,7 @@ function NarrativeCard({
   const RiskIcon = riskIcon
   const observations: InvestigationNarrative['key_observations'] = narrative.key_observations.length > 0
     ? narrative.key_observations
-    : findings.map((text) => ({ text, classification: 'observed' }))
+    : findings.map((text) => ({ text, classification: 'unclassified' }))
   const conciseObservations = observations.slice(0, 3)
   const displayedObservations = mode === 'concise' ? conciseObservations : observations
   return (
@@ -219,8 +228,13 @@ function NarrativeCard({
                     <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600" />
                     <span>
                       {observation.text}
+                      <span className="mt-1 block">
+                        <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                          {observationLabels[observation.classification ?? 'unclassified'] ?? observation.classification ?? 'Unclassified'}
+                        </span>
+                      </span>
                       {observation.evidence_sources?.length ? <span className="mt-1 block text-xs text-slate-500">Supported by: {observation.evidence_sources.join(', ')}</span> : null}
-                      {observation.interpretation ? <span className="mt-1 block text-xs font-medium text-amber-800">{observation.interpretation}</span> : null}
+                      {observation.interpretation ? <span className="mt-1 block text-xs text-amber-900"><span className="font-semibold">Interpretation / caveat: </span>{observation.interpretation}</span> : null}
                     </span>
                   </li>
                 ))}
