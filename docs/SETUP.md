@@ -67,20 +67,37 @@ repository-root `.env` (do not commit that file):
 ```dotenv
 VEXUX_AUTH_MODE=demo
 APP_ENV=development
-VEXUX_DEMO_ADMIN_USERNAME=admin
-VEXUX_DEMO_ADMIN_PASSWORD=
-VEXUX_DEMO_ANALYST_USERNAME=analyst
-VEXUX_DEMO_ANALYST_PASSWORD=
-VEXUX_DEMO_SUPPORT_USERNAME=support
-VEXUX_DEMO_SUPPORT_PASSWORD=
 VEXUX_AUTH_SESSION_TTL_SECONDS=1800
 VEXUX_AUTH_COOKIE_SECURE=false
 ```
 
-Set real, unique passwords privately in `.env` or process environment; do not
-put passwords in frontend files, screenshots, source control, or shared demo
-instructions. Passwords must be at least 12 characters. The API derives
-PBKDF2-SHA256 password hashes in memory and never returns hashes.
+With no credential overrides, the local demo accounts are:
+
+| Role | Username | Password |
+| --- | --- | --- |
+| Admin | `admin` | `admin123` |
+| Analyst | `analyst` | `analyst123` |
+| Support | `support` | `support123` |
+
+These are synthetic proof-of-concept credentials only, not company accounts;
+never use demo authentication for production. You can override each username
+and password through `VEXUX_DEMO_ADMIN_USERNAME`,
+`VEXUX_DEMO_ADMIN_PASSWORD`, `VEXUX_DEMO_ANALYST_USERNAME`,
+`VEXUX_DEMO_ANALYST_PASSWORD`, `VEXUX_DEMO_SUPPORT_USERNAME`, and
+`VEXUX_DEMO_SUPPORT_PASSWORD`. Keep private overrides in the ignored local
+`.env` or process environment and do not commit real secrets. Passwords must
+be at least 8 characters and at most 256 characters. The API derives salted
+PBKDF2-SHA256 password hashes in memory and never returns password values or
+hashes through authentication endpoints.
+
+The local Vite development login page includes `Demo Accounts` shortcuts for
+the built-in credentials. Selecting one only fills the form; the user must
+still press **Sign in**, which calls the regular login endpoint. The
+development-only shortcut values are removed from production frontend builds.
+When credentials are overridden, shortcuts are disabled and the configured
+credentials must be entered manually. The API's public auth configuration
+does not return plaintext credentials.
+
 `APP_ENV`/`ENVIRONMENT` values `prod` and `production` prohibit demo mode; other
 non-local environment values are also rejected. Demo mode is not a production
 identity integration and must not be used beyond a controlled local demo.

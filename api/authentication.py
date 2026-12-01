@@ -30,7 +30,7 @@ ALLOWED_DEMO_ORIGINS = frozenset({
     "https://127.0.0.1:5174",
 })
 _PBKDF2_ITERATIONS = 240_000
-_PASSWORD_MIN_LENGTH = 12
+_PASSWORD_MIN_LENGTH = 8
 
 
 class DemoAuthConfigurationError(ValueError):
@@ -98,10 +98,15 @@ def validate_demo_auth_config(config: AuthConfig) -> None:
     if len(set(normalized_usernames)) != len(normalized_usernames):
         raise DemoAuthConfigurationError("Demo usernames must be unique.")
     for _, password, account_name in identities:
-        if not password or len(password) < _PASSWORD_MIN_LENGTH:
+        if (
+            not password
+            or not password.strip()
+            or len(password) < _PASSWORD_MIN_LENGTH
+            or len(password) > 256
+        ):
             raise DemoAuthConfigurationError(
                 f"VEXUX_DEMO_{account_name.upper()}_PASSWORD must be configured "
-                f"with at least {_PASSWORD_MIN_LENGTH} characters."
+                f"with {_PASSWORD_MIN_LENGTH} to 256 characters and must not be blank."
             )
 
 
@@ -195,6 +200,8 @@ def issue_demo_session(
     settings = config or load_auth_config_from_env()
     accounts = _configured_accounts(settings)
     candidate_name = username.strip().casefold()
+    if not password or not password.strip() or len(password) > 256:
+        return None
     selected = next(
         (account for account in accounts if account.username.casefold() == candidate_name),
         None,

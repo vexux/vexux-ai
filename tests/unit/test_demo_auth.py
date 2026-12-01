@@ -21,7 +21,8 @@ PASSWORDS = {
 
 
 @pytest.fixture
-def demo_environment(monkeypatch):
+def demo_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr("core.config._ENV_FILE", tmp_path / "empty.env")
     monkeypatch.setenv("VEXUX_AUTH_MODE", "demo")
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("VEXUX_DEMO_ADMIN_PASSWORD", PASSWORDS["admin"])
@@ -84,13 +85,67 @@ def test_demo_mode_is_disabled_by_default(monkeypatch, tmp_path):
 
 def test_demo_mode_is_rejected_for_production_configuration(demo_environment, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
+    for variable in (
+        "VEXUX_DEMO_ADMIN_PASSWORD",
+        "VEXUX_DEMO_ANALYST_PASSWORD",
+        "VEXUX_DEMO_SUPPORT_PASSWORD",
+    ):
+        monkeypatch.delenv(variable)
     config = load_auth_config_from_env()
 
+    assert config.admin_password is None
+    assert config.analyst_password is None
+    assert config.support_password is None
     with pytest.raises(ValueError, match="forbidden"):
         validate_demo_auth_config(config)
     with pytest.raises(ValueError, match="forbidden"):
         with TestClient(app):
             pass
+
+
+@pytest.mark.parametrize(
+    ("username", "password", "role"),
+    [
+        ("admin", "admin123", "admin"),
+        ("analyst", "analyst123", "analyst"),
+        ("support", "support123", "support"),
+    ],
+)
+def test_builtin_demo_credentials_authenticate_only_in_demo_mode(
+    demo_environment, monkeypatch, username, password, role
+):
+    for variable in (
+        "VEXUX_DEMO_ADMIN_PASSWORD",
+        "VEXUX_DEMO_ANALYST_PASSWORD",
+        "VEXUX_DEMO_SUPPORT_PASSWORD",
+    ):
+        monkeypatch.delenv(variable)
+
+    client = _client()
+    auth_config = client.get("/api/v1/auth/config")
+    assert auth_config.status_code == 200
+    assert auth_config.json()["demo_shortcuts_enabled"] is True
+    for default_password in ("admin123", "analyst123", "support123"):
+        assert default_password not in auth_config.text
+
+    response = _login(client, username, password)
+
+    assert response.status_code == 200
+    assert response.json()["user"]["role"] == role
+    assert client.get("/api/v1/auth/session").json()["user"]["username"] == username
+    assert password not in response.text
+
+
+def test_auth_config_never_returns_plaintext_credentials(demo_environment):
+    response = _client().get("/api/v1/auth/config")
+
+    assert response.status_code == 200
+    assert response.json()["demo_enabled"] is True
+    assert response.json()["demo_shortcuts_enabled"] is False
+    for password in PASSWORDS.values():
+        assert password not in response.text
+    for password in ("admin123", "analyst123", "support123"):
+        assert password not in response.text
 
 
 def test_login_sets_http_only_session_and_returns_synthetic_user_without_hash(demo_environment):
@@ -118,6 +173,44 @@ def test_invalid_credentials_do_not_create_session(demo_environment):
 
     assert response.status_code == 401
     assert client.cookies.get("vexux_demo_session") is None
+
+
+def test_empty_password_is_rejected(demo_environment):
+    response = _client().post(
+        "/api/v1/auth/login",
+        headers={"Origin": ORIGIN},
+        json={"username": "admin", "password": ""},
+    )
+
+    assert response.status_code == 422
+
+
+def test_login_rejects_untrusted_origin(demo_environment):
+    response = _client().post(
+        "/api/v1/auth/login",
+        headers={"Origin": "https://example.invalid"},
+        json={"username": "admin", "password": "admin123"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_demo_mode_is_rejected_for_unrecognized_environment(demo_environment, monkeypatch):
+    monkeypatch.setenv("APP_ENV", "staging")
+    for variable in (
+        "VEXUX_DEMO_ADMIN_PASSWORD",
+        "VEXUX_DEMO_ANALYST_PASSWORD",
+        "VEXUX_DEMO_SUPPORT_PASSWORD",
+    ):
+        monkeypatch.delenv(variable)
+    config = load_auth_config_from_env()
+
+    assert config.admin_password is None
+    assert config.analyst_password is None
+    assert config.support_password is None
+    with pytest.raises(ValueError, match="only in local"):
+        validate_demo_auth_config(config)
+    assert _client().get("/api/v1/auth/config").status_code == 503
 
 
 def test_session_expiration_invalidates_cookie(demo_environment, monkeypatch):
@@ -318,3 +411,8 @@ def test_authentication_disabled_rejects_demo_login(monkeypatch, tmp_path):
     response = _login(_client(), "admin", PASSWORDS["admin"])
 
     assert response.status_code == 404
+
+    config = load_auth_config_from_env()
+    assert config.admin_password is None
+    assert config.analyst_password is None
+    assert config.support_password is None

@@ -117,6 +117,7 @@ class AuthConfigResponse(BaseModel):
     auth_mode: str
     demo_enabled: bool
     synthetic_identities: list[str]
+    demo_shortcuts_enabled: bool
 
 
 class FraudInvestigationResponse(BaseModel):
@@ -305,6 +306,15 @@ def auth_configuration():
     return AuthConfigResponse(
         auth_mode=config.mode,
         demo_enabled=enabled,
+        demo_shortcuts_enabled=(
+            enabled
+            and config.admin_username == "admin"
+            and config.admin_password == "admin123"
+            and config.analyst_username == "analyst"
+            and config.analyst_password == "analyst123"
+            and config.support_username == "support"
+            and config.support_password == "support123"
+        ),
         synthetic_identities=(
             [
                 config.admin_username,

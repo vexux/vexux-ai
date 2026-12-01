@@ -186,6 +186,20 @@ def load_auth_config_from_env() -> AuthConfig:
         )
     else:
         environment = environment_values[0] if environment_values else "unset"
+
+    demo_defaults_enabled = mode == "demo" and environment in {
+        "development",
+        "local",
+        "demo",
+        "test",
+    }
+
+    def credential(name: str, default: str | None) -> str | None:
+        value = e(name)
+        if value is not None:
+            return value
+        return default if demo_defaults_enabled else None
+
     return AuthConfig(
         mode=mode,
         environment=environment,
@@ -196,12 +210,12 @@ def load_auth_config_from_env() -> AuthConfig:
             max_value=28800,
         ),
         cookie_secure=_parse_bool(e("VEXUX_AUTH_COOKIE_SECURE")),
-        admin_username=e("VEXUX_DEMO_ADMIN_USERNAME") or "admin",
-        admin_password=e("VEXUX_DEMO_ADMIN_PASSWORD") or None,
-        analyst_username=e("VEXUX_DEMO_ANALYST_USERNAME") or "analyst",
-        analyst_password=e("VEXUX_DEMO_ANALYST_PASSWORD") or None,
-        support_username=e("VEXUX_DEMO_SUPPORT_USERNAME") or "support",
-        support_password=e("VEXUX_DEMO_SUPPORT_PASSWORD") or None,
+        admin_username=credential("VEXUX_DEMO_ADMIN_USERNAME", "admin") or "",
+        admin_password=credential("VEXUX_DEMO_ADMIN_PASSWORD", "admin123"),
+        analyst_username=credential("VEXUX_DEMO_ANALYST_USERNAME", "analyst") or "",
+        analyst_password=credential("VEXUX_DEMO_ANALYST_PASSWORD", "analyst123"),
+        support_username=credential("VEXUX_DEMO_SUPPORT_USERNAME", "support") or "",
+        support_password=credential("VEXUX_DEMO_SUPPORT_PASSWORD", "support123"),
     )
 
 

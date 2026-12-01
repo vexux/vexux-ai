@@ -3604,3 +3604,73 @@ Validation results
 - `git diff --check` passed after the report update. The generated
   `frontend/tsconfig.app.tsbuildinfo` change from the production build was
   restored; no unrelated backend functionality was changed.
+
+Demo Authentication Usability Improvement
+=========================================
+Date: 2026-12-01
+
+Files changed
+-------------
+- `api/authentication.py`
+- `api/main.py`
+- `core/config.py`
+- `.env.example`
+- `docs/SETUP.md`
+- `frontend/src/api.ts`
+- `frontend/src/components/LoginPage.tsx`
+- `tests/unit/test_demo_auth.py`
+- `VEXUX_AUDIT_REPORT.txt`
+
+Demo credentials and configuration
+----------------------------------
+- With `VEXUX_AUTH_MODE=demo` and a recognized local environment
+  (`APP_ENV=development`, `local`, `demo`, or `test`), omitted credential
+  overrides select the synthetic defaults: Admin `admin` / `admin123`,
+  Analyst `analyst` / `analyst123`, and Support `support` / `support123`.
+- The existing `VEXUX_DEMO_{ADMIN,ANALYST,SUPPORT}_{USERNAME,PASSWORD}`
+  environment variables continue to override each account. Passwords must
+  be nonblank and 8-256 characters. Defaults are not loaded when auth mode is
+  disabled or the environment is production/unrecognized.
+- The auth configuration response returns only a boolean indicating whether
+  the built-in local shortcuts are active. It never returns passwords or
+  password hashes. Local Vite development displays three shortcuts only when
+  the backend reports the built-in credentials are in effect. Choosing a
+  shortcut fills both fields but does not submit; normal Sign in remains
+  required. Custom credentials are entered manually.
+- Shortcut credential strings are guarded by Vite's development-only
+  `import.meta.env.DEV` branch. A production build succeeded, and a search of
+  `frontend/dist` found none of `admin123`, `analyst123`, or `support123`.
+
+Security protections preserved
+-------------------------------
+- PBKDF2-HMAC-SHA256 with per-account salts, opaque random session tokens,
+  process-local server-side sessions and expiry, HttpOnly/SameSite cookies,
+  CSRF checks, origin validation, trusted ASGI identity, role scopes, and
+  customer-level authorization remain in place.
+- The shorter defaults are synthetic local demonstration credentials only;
+  they are not company credentials and must never be used for production
+  authentication. Demo mode remains explicit opt-in and rejects
+  production/unrecognized environments.
+- Sessions remain process-local, are lost on backend restart, and are not
+  shared across multiple workers.
+
+Validation results
+------------------
+- Focused authentication/API/security tests: **68 passed**, including
+  default admin/analyst/support login, custom credentials, invalid/empty
+  passwords, session retrieval/expiry/logout, CSRF/origin checks, role and
+  customer-scope denial, disabled mode, and production/unrecognized-environment
+  rejection. Existing UTC deprecation warnings were emitted.
+- Frontend production build and TypeScript build: **passed**.
+- Production bundle inspection: **no built-in demo password strings found**.
+- Pylance: no diagnostics in changed Python implementation modules; the new
+  test module reports only pytest fixture-usage warnings. VS Code Problems
+  reported no errors in changed TypeScript files.
+- Browser: verified login page and all three shortcuts; each shortcut filled
+  username/password and left the user on login until Sign in was clicked.
+  Admin, analyst, and support each signed in successfully and showed the
+  correct role/access-appropriate landing page. Logout returned to login.
+  With the API session TTL set to 60 seconds for the check, the authenticated
+  browser session expired and redirected back to login.
+- `git diff --check` passed. No dependencies were installed; no commit or push
+  was made.

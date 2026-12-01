@@ -23,6 +23,7 @@ export interface AuthConfiguration {
   auth_mode: string
   demo_enabled: boolean
   synthetic_identities: string[]
+  demo_shortcuts_enabled: boolean
 }
 
 function setCsrfToken(token: string | null) {
