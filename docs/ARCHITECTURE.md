@@ -21,10 +21,11 @@ download weights. Grounded RAG answer generation uses the configured
 
 Applications may supply a generic `SecurityContext` containing an actor ID,
 roles, claims, and attributes through `Agent.run()`. The authentication
-mechanism remains outside Vexux core. Legacy `user_id` callers remain
-supported, and policy decisions continue to receive the effective actor,
-resource, action, and request context. Conversation history is never an
-authorization input.
+mechanism remains outside Vexux core. The HTTP API now requires trusted ASGI
+authentication middleware to populate `scope["user"]` and `scope["auth"]`;
+request-body `user_id` is not an authority. Customer reads require trusted
+customer scopes, while dashboard and audit-trace routes require their own
+privileged scopes. Conversation history is never an authorization input.
 
 The fraud investigation runner is an application composition that injects
 resources, identities, and policy into this platform boundary; those concepts
@@ -206,12 +207,25 @@ replaceable registered resources and a demo-only policy.
 The FastAPI layer exposes the existing Agent at `POST /api/v1/agent/run` and the
 thin Orchestrator at `POST /api/v1/orchestrator/run`. Both use the same safe
 request/response shape and preserve `AgentResponse` success and error semantics.
-The API accepts caller-supplied `session_id` and `user_id`; it does not implement
-authentication.
+The API accepts caller-supplied `session_id`, but derives its actor and claims
+from an upstream ASGI-authenticated principal. The repository does not configure
+an identity provider or authentication middleware; protected routes fail with
+401 when no trusted principal is present and 403 when required scopes are
+missing. Legacy request-body `user_id` is ignored for authorization.
+
+Fraud API principals require `fraud:investigator` or `fraud:support` and
+customer scope `fraud:customer:C####` for each requested customer, or the
+deliberately privileged `fraud:customer:*` scope. The Orchestrator API requires
+global customer scope because its delegated execution boundary does not yet
+propagate customer-scoped claims. Dashboard aggregates and orchestration traces
+additionally require `fraud:dashboard:read` and `fraud:audit:read`,
+respectively, and the investigator role.
 
 `GET /health` is a process liveness check. `GET /ready` validates the centralized
-configuration without making model or network calls. `GET /api/v1/orchestrator/{id}/trace`
-returns only redacted audit events matching a request or orchestration ID.
+configuration without making model or network calls. `/api/v1/status` and
+`GET /api/v1/orchestrator/{id}/trace` require an authenticated principal; the
+trace route also checks the audit scope and returns only matching redacted
+events.
 
 ### End-to-end integration scenarios (Phase 29)
 

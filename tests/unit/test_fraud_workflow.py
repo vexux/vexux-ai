@@ -107,7 +107,7 @@ def test_support_user_denial_happens_before_fraud_graph_execution():
         return original(*args, **kwargs)
 
     manager.knowledge_graph_registry.get("fraud_graph").get_neighbors = tracked
-    with pytest.raises(RuntimeError, match="fraud_graph"):
+    with pytest.raises(PermissionError, match="not authorized"):
         workflow.run("C1001", actor="support_user")
     assert calls == []
 
@@ -127,6 +127,139 @@ def test_missing_customer_and_source_failure_are_observable():
     workflow, _ = make_workflow(source=failing)
     with pytest.raises(RuntimeError, match="transactions"):
         workflow.run("C1001", actor="investigator")
+
+
+def test_complex_query_uses_bounded_multi_source_plan_and_preserves_provenance():
+    workflow, _ = make_workflow()
+    task = workflow.plan_query("Find patterns across C1001")
+
+    assert task.input["query_kind"] == "correlated_analysis"
+    assert task.input["analysis_depth"] == "complex"
+    assert task.input["operations"] == [
+        "transactions",
+        "alerts",
+        "connections",
+    ]
+
+    result = workflow.execute(
+        task.input,
+        AgentContext(request_id="complex-analysis", user_id="investigator"),
+    )
+
+    assert result.outcome == "complete"
+    assert result.analysis_depth == "complex"
+    assert [item.query_label for item in result.results] == [
+        "transactions",
+        "alerts",
+        "connections",
+    ]
+    assert [item.resources_consulted for item in result.results] == [
+        ["business_db"],
+        ["business_db"],
+        ["customer_graph"],
+    ]
+    assert all(item.subject_ids == ["C1001"] for item in result.results)
+
+
+def test_complex_query_retains_successful_sources_when_one_source_fails():
+    source = Source({
+        "transactions": [{"transaction_id": "T1", "customer_id": "C1001"}],
+        "alerts": [],
+        "investigations": [],
+    })
+    original_retrieve = source.retrieve
+
+    def retrieve(query, k=None, parameters=None):
+        if "fraud_alerts" in query:
+            raise RuntimeError("database unavailable")
+        return original_retrieve(query, k=k, parameters=parameters)
+
+    source.retrieve = retrieve
+    workflow, _ = make_workflow(source=source)
+    task = workflow.plan_query("Find patterns across C1001")
+
+    result = workflow.execute(
+        task.input,
+        AgentContext(request_id="partial-complex-analysis", user_id="investigator"),
+    )
+
+    assert result.outcome == "partial"
+    assert set(result.source_failures) == {"business_db"}
+    assert result.source_failures["business_db"]
+    assert [item.query_label for item in result.results] == [
+        "transactions",
+        "connections",
+    ]
+    assert result.as_dict()["source_failures"]
+    assert "partial" in result.to_user_text().lower()
+
+
+def test_timeline_and_alert_transaction_join_are_deterministic(tmp_path):
+    import sqlite3
+
+    from core.knowledge.sqlite_backend import SQLiteBackend
+    from core.knowledge.sql_source import SQLKnowledgeSource
+
+    database = tmp_path / "fraud-analysis.db"
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE transactions (
+                transaction_id TEXT, customer_id TEXT, occurred_at TEXT,
+                amount REAL, status TEXT, account_id TEXT, merchant_id TEXT,
+                currency TEXT
+            );
+            CREATE TABLE fraud_alerts (
+                alert_id TEXT, transaction_id TEXT, customer_id TEXT,
+                created_at TEXT, status TEXT, alert_type TEXT, severity TEXT
+            );
+            INSERT INTO transactions VALUES
+                ('T1001', 'C1001', '2025-01-01T10:00:00Z', 42.5,
+                 'approved', 'A1001', 'M1001', 'GBP');
+            INSERT INTO fraud_alerts VALUES
+                ('AL1001', 'T1001', 'C1001', '2025-01-01T10:05:00Z',
+                 'open', 'velocity', 'high');
+            """
+        )
+    source = SQLKnowledgeSource(SQLiteBackend(str(database)))
+    source.name = "business_db"
+    workflow, _ = make_workflow(source=source)
+
+    timeline_task = workflow.plan_query("Show the timeline for C1001")
+    assert timeline_task.input["query_kind"] == "timeline"
+    timeline = workflow.execute(
+        timeline_task.input,
+        AgentContext(request_id="timeline-query", user_id="investigator"),
+    )
+    assert [row["record_type"] for row in timeline.records] == [
+        "transaction",
+        "alert",
+    ]
+    assert timeline.calculation == {
+        "name": "chronological_event_window",
+        "event_count": 2,
+        "transaction_count": 1,
+        "alert_count": 1,
+        "first_event": "2025-01-01T10:00:00Z",
+        "last_event": "2025-01-01T10:05:00Z",
+        "basis": (
+            "Chronologically ordered transaction and alert records; "
+            "no causal relationship is inferred."
+        ),
+    }
+
+    joined_task = workflow.plan_query(
+        "Show C1001 transactions linked to alerts"
+    )
+    assert joined_task.input["query_kind"] == "alert_transactions"
+    joined = workflow.execute(
+        joined_task.input,
+        AgentContext(request_id="alert-transaction-query", user_id="investigator"),
+    )
+    assert len(joined.records) == 1
+    assert joined.records[0]["alert_id"] == "AL1001"
+    assert joined.records[0]["transaction_id"] == "T1001"
+    assert joined.analysis_depth == "intermediate"
 
 
 def test_registered_fraud_workflow_executes_through_execution_manager():

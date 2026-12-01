@@ -67,10 +67,13 @@ class Neo4jKnowledgeGraph:
         if value is None:
             raise KeyError("Node not found")
         properties = dict(getattr(value, "_properties", {}) or {})
+        labels = list(getattr(value, "labels", []) or [])
+        node_id = properties.get("id", getattr(value, "element_id", None))
         if isinstance(value, dict):
             properties = dict(value.get("properties", value))
-        node_id = properties.get("id", getattr(value, "element_id", None))
-        labels = list(getattr(value, "labels", []) or [])
+            node_id = value.get("id", properties.get("id", node_id))
+            label = value.get("label")
+            labels = [label] if isinstance(label, str) else labels
         return {
             "id": str(node_id) if node_id is not None else "",
             "label": labels[0] if labels else None,

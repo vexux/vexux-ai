@@ -3243,3 +3243,226 @@ Validation actually performed
   behavior was type-checked and state behavior was unit-tested, but runtime
   interaction remains unverified.
 - No dependencies were installed, no commit or push was made.
+
+Vexux-AI: Fraud Intelligence Quality — Phase 0 Source Audit
+==========================================================
+Date: 2026-12-01
+Branch: `prod`
+Mode: Read-only source audit and baseline verification; no current-milestone
+source or test changes had been made at the time this section was recorded.
+
+Current architecture and confirmed reuse
+----------------------------------------
+- `apps/fraud/workflow.py` owns deterministic intent matching, targeted
+  transaction/alert/account/connection/device-count retrieval, and the
+  existing six-step full investigation plan. Its `InvestigationPlan`
+  validates step bounds and dependency cycles; `run()` executes the plan,
+  records observations/evidence, handles graph availability, and conditionally
+  replans for suspicious graph context. These facilities should be extended
+  rather than replaced.
+- `agent/planner.py`, `agent/agent.py`, and `agent/execution_manager.py`
+  already support registered workflow planning, multi-task `Plan`s, DAG
+  dependencies, and execution through injected source/graph registries.
+  `ExecutionManager.execute()` calls `policy.authorize_execution()` before
+  dispatch; source and graph reads also use named-resource authorization.
+- Existing targeted SQL uses fixed, parameterized customer filters. Latest
+  transactions are ordered descending and bounded to 50. Alerts are read
+  with customer filter and timestamp ordering. Device count is calculated
+  deterministically from distinct graph `Device` nodes joined by `USES`.
+  No arbitrary LLM-generated SQL or Cypher is needed or recommended.
+- SQLite schema and seed data provide customer, account, transaction,
+  merchant, device, alert, fraud-case, investigation, and event records.
+  Alerts include transaction IDs; the graph contains shared-device
+  relationships. These support deterministic transaction/alert correlation
+  and temporal summaries, subject to runtime data availability.
+- `core/contracts/evidence.py` bounds and redacts evidence. `InvestigationResult`
+  keeps deterministic risk and individual investigation status separate from
+  evidence availability. `agent/response_synthesizer.py` handles structured
+  results and RAG chunks, but currently short-circuits some single structured
+  results and has no explicit complexity-specific response format.
+- `apps/fraud/graph_correlation.py` extracts IDs from graph result nodes but
+  does not verify each claimed association against a relationship record;
+  its `graph_name` local is not used to scope/validate a claim. Correlation
+  claims should be built from source-backed edge/row provenance, not identifier
+  co-occurrence.
+
+Confirmed gaps and security findings
+------------------------------------
+- Confirmed: planning in `FraudInvestigationWorkflow.plan_query()` is
+  rule/regex-based and recognizes a bounded set of fixed query kinds. It has
+  no simple/intermediate/complex output or explicit plan-depth model; complexity
+  is therefore not currently changing retrieval/task execution.
+- Confirmed: the regular full investigation plan is bounded to six initial
+  retrieval steps; it is not suitable as a default for every customer question.
+  Targeted query execution exists, but correlated alert/transaction views and
+  deterministic temporal analysis are not yet exposed as bounded operations.
+- Confirmed: operational results and RAG chunks can reach the synthesizer
+  through Agent observations. RAG remains a reference source, not a source of
+  customer risk classification. The current synthesis prompt guards against
+  unsupported facts, but source-specific provenance and complexity-aware
+  response structure are not uniformly enforced.
+- Confirmed by the read-only security review: `/api/v1/fraud/investigate`
+  accepts caller-supplied `user_id` as the authorization actor and defaults
+  to `investigator`; there is no authenticated-identity dependency on that
+  path. A caller can therefore select an application actor through request
+  data.
+- Confirmed by the read-only security review: `/api/v1/dashboard/overview`
+  reads and returns fraud/customer aggregates and checks the graph without
+  authentication or policy authorization. The orchestration trace route also
+  returns audit events without an authenticated-identity dependency.
+- Confirmed: `SecurityContext` exists, but no repository code configures a
+  trusted identity provider or derives authenticated principal/claims for
+  these API routes. The presence of an external gateway is unverified.
+  Existing `FraudPolicy` validates only the two static application actors
+  and has no customer-level scope/isolation check.
+- Inferred risk: a role-only actor check cannot provide customer-level
+  isolation. For API-mediated customer reads, trusted identity claims need to
+  identify permitted customer IDs (or a deliberately privileged global scope),
+  and every requested customer must be authorized before source execution.
+  Dashboard-wide aggregation and trace access need separate privileged scopes.
+- Runtime verification required: whether a production reverse proxy or
+  deployment layer injects trusted ASGI identity claims, whether seeded
+  relationship patterns are representative of production, and whether the
+  configured Neo4j instance contains the expected complete relationships.
+
+Baseline and CI evidence
+-----------------------
+- Existing deterministic evaluation: **44/44 passed**.
+- Existing offline RAG evaluation: **8/8 passed**.
+- GitHub Actions run 54 for the current `prod` head: **554 passed, 5 failed,
+  6 skipped**. Reported failures include an existing config test requiring
+  explicit `MODEL_PROVIDER`, two Windows-specific path expectations on Linux,
+  Qwen3 environment-variable expansion, and a 4-bit Qwen test requiring
+  unavailable CUDA. These are baseline failures and are not caused by the
+  current milestone.
+- Local environment is Windows with Python 3.12.4. Installed package versions
+  differ from pinned requirements. No packages were installed and no model
+  inference claim is made.
+
+Minimal implementation sequence proposed
+-----------------------------------------
+1. Establish an API authentication integration contract using only trusted
+   ASGI-authenticated user/scopes; reject unauthenticated/unknown identities.
+   Never use body `user_id` as an authority. Fail protected routes closed
+   until an upstream authentication middleware/provider is configured.
+2. Derive a `SecurityContext` from trusted principal/scopes and enforce
+   customer scope authorization in `FraudPolicy.authorize_execution()` before
+   source reads. Require separate scopes for dashboard aggregates and audit
+   traces. Add tests proving denial occurs before SQLite/Neo4j access and
+   spoofed body identities have no effect.
+3. Extend the existing bounded fraud workflow with deterministic query
+   complexity/task-depth metadata and a complex-query plan composed of existing
+   parameterized SQL and typed graph operations. Add bounded joined alert/
+   transaction retrieval and deterministic timestamp-based summaries only
+   where the current schema supports them. Preserve the existing risk rules.
+4. Tighten graph correlation to retain and validate relationship provenance;
+   add adversarial tests for co-occurring IDs without a supporting edge and
+   for incomplete/source-failed results.
+5. Improve synthesis formatting by query complexity while keeping deterministic
+   values and evidence authoritative. Do not emit calibrated confidence scores
+   without a defined, tested calibration method; instead report observable
+   evidence sufficiency, source failures, alternative explanations supported
+   by data, and limitations.
+6. Extend deterministic fraud evaluation with simple/intermediate/complex
+   cases, source attribution, correlation, temporal ordering, uncertainty,
+   authorization, and non-interference cases. Run focused tests, backend
+   suite, evaluations, syntax/compile checks, and `git diff --check`; report
+   baseline failures separately.
+
+Files expected to need focused changes
+--------------------------------------
+- `api/main.py` and potentially one small API security helper: trusted identity
+  extraction, fail-closed route dependencies, and authoritative actor/context
+  propagation.
+- `apps/fraud/policy.py` (and tests): role/resource/customer-scope checks
+  before execution.
+- `apps/fraud/workflow.py` / `apps/fraud/domain.py`: bounded complexity-aware
+  operations and evidence-backed summaries without altering deterministic
+  risk scoring.
+- `apps/fraud/graph_correlation.py`: relationship-provenance validation.
+- `agent/response_synthesizer.py`: complexity-aware presentation while
+  preserving deterministic/source evidence boundaries.
+- Focused backend security/workflow/synthesizer tests and the existing
+  deterministic fraud evaluation scenarios.
+- This report: append actual implementation, test, evaluation, and limitation
+  results after the work is complete.
+
+No source or test files were changed as part of this Phase 0 audit entry.
+No commit or push was made.
+
+Vexux-AI: Fraud Intelligence Quality — Implementation and Validation
+====================================================================
+Date: 2026-12-01
+Mode: Implementation and offline validation; no commit or push.
+
+Implementation summary
+----------------------
+- Added a fail-closed API identity boundary in `api/security.py` and wired
+  protected API routes to trusted ASGI identity/scopes in `api/main.py`.
+  Request-body `user_id` is not an authorization identity. Customer scopes are
+  checked before access, and session memory is namespaced by authenticated
+  subject. No identity provider or authentication middleware was added; an
+  approved upstream integration remains required before protected API use.
+- Extended the existing `FraudInvestigationWorkflow` with bounded
+  complexity-aware analysis, timeline and parameterized alert/transaction
+  correlation operations, source-failure metadata, and security-context
+  propagation. Existing deterministic risk rules were not changed.
+- Tightened graph correlation so entity claims require relationship endpoint
+  provenance. Corrected `Neo4jKnowledgeGraph._node()` normalization for
+  dictionary-backed graph records to preserve their outer ID and label fields;
+  this was required by the provenance rules and restored heterogeneous graph
+  correlation tests.
+- Added complexity-aware synthesis guidance while preserving the previous
+  compact simple-query prompt. Updated architecture, contracts, and setup
+  documentation with the security integration requirements.
+- Added `evaluation/fraud_quality.py` and a unit test for repeatable offline
+  checks of simple device counts, intermediate alert/transaction joins,
+  complex graph-plus-SQL analysis, evidence source attribution, customer
+  provenance, and out-of-scope denial before graph reads.
+- The new evaluator exposed a fixture mismatch: the targeted alert/transaction
+  query selects `currency`, but the synthetic `transactions` table did not
+  define it. Added the missing column and stable USD values to
+  `apps/fraud/data/sqlite/demo.sql`.
+- Updated the existing API evaluation fixture to supply a synthetic trusted
+  principal through dependency override. This keeps those API contract checks
+  representative after protected routes became fail-closed; it does not
+  simulate or replace production authentication.
+
+Validation results
+------------------
+- Focused security/workflow/synthesis tests: **114 passed, 0 failed** on the
+  first passing focused run.
+- Graph provenance regression tests:
+  `tests/unit/test_heterogeneous_multigraph.py` and
+  `tests/unit/test_multi_graph_use_case.py`: **13 passed**.
+- New offline evaluator unit test: **1 passed**.
+- Available backend suite: **557 passed, 1 skipped, 1 deselected**. The
+  deselected Mistral configuration test requires the absent `mistralai`
+  package. The two omitted test modules require absent optional packages:
+  `mistralai` (`test_mistral_provider.py`) and `datasets`
+  (`test_training_pipeline.py`). No packages were installed. The unfiltered
+  full-suite attempt stopped during collection because these imports were
+  unavailable; the available-suite result is not a claim that those optional
+  tests passed.
+- Deterministic system evaluation: **44/44 passed**.
+- Offline RAG evaluation: **8/8 passed**.
+- New offline fraud-quality evaluation: **4/4 passed**.
+- Python `compileall`: passed.
+- `git diff --check`: passed.
+- Pylance diagnostics for changed Python modules contained no errors. Some
+  unrelated unused-symbol warnings remain in existing files.
+- The passing available backend run emitted existing `datetime.utcnow()`
+  deprecation warnings and one existing pytest collection warning.
+
+Limitations and unverified behavior
+-----------------------------------
+- No real inference, live Neo4j/SQLite connection, production authentication
+  integration, browser-to-API authentication flow, or deployment behavior was
+  exercised. All new fraud-quality scenarios use the repository's synthetic
+  demo graph and SQLite data.
+- The frontend has no authentication flow. Protected API routes will reject
+  unauthenticated calls until connected through the approved gateway or an
+  approved identity integration is implemented.
+- Optional-package tests remain unexecuted because dependencies were absent;
+  package installation was intentionally not performed.
+- No commit or push was made.

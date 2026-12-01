@@ -161,6 +161,51 @@ def test_no_context_cannot_be_overridden_by_a_model_fallback():
     assert "No sufficiently relevant knowledge context" in response
 
 
+def test_complex_fraud_synthesis_preserves_observations_and_limits_inference():
+    from apps.fraud.domain import FraudQueryAggregateResult, FraudQueryResult
+
+    class Gateway:
+        def __init__(self):
+            self.prompt = None
+
+        def generate(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return "Evidence-backed summary."
+
+    gateway = Gateway()
+    result = FraudQueryAggregateResult(
+        requested_entities=["C1001"],
+        results=[
+            FraudQueryResult(
+                subject_ids=["C1001"],
+                query_label="transactions",
+                records=[{"transaction_id": "T1001", "amount": 42.5}],
+                resources_consulted=["business_db"],
+                analysis_depth="complex",
+            ),
+            FraudQueryResult(
+                subject_ids=["C1001"],
+                query_label="connections",
+                records=[{"relationship": {"type": "USES", "target": "D5001"}}],
+                resources_consulted=["customer_graph"],
+                analysis_depth="complex",
+            ),
+        ],
+        analysis_depth="complex",
+    )
+
+    response = ResponseSynthesizer(gateway).synthesize(
+        "Find patterns across C1001's activity",
+        [Observation(success=True, output=result)],
+    )
+
+    assert response == "Evidence-backed summary."
+    assert "Requested analysis depth: complex" in gateway.prompt
+    assert "source-backed correlations" in " ".join(gateway.prompt.split())
+    assert "Do not infer causation or wrongdoing" in gateway.prompt
+    assert "Do not create confidence scores" in gateway.prompt
+
+
 def test_legacy_pipeline_ask_does_not_initialize_inference_when_retrieval_is_empty(
     monkeypatch,
 ):

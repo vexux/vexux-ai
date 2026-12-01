@@ -1,5 +1,6 @@
 import ast
 from contextlib import asynccontextmanager
+import hashlib
 import json
 import logging
 import inspect
@@ -13,6 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.composition import create_agent
 from core.orchestrator import Orchestrator
 from core.audit_logger import get_events
@@ -178,6 +180,40 @@ def _serialize_response(response: AgentResponse) -> AgentRunResponse:
     )
 
 
+def _run_agent_as_principal(
+    agent,
+    query: str,
+    *,
+    session_id: str,
+    request_id: str,
+    principal: AuthenticatedPrincipal,
+):
+    parameters = inspect.signature(agent.run).parameters
+    accepts_kwargs = any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    kwargs = {"session_id": session_id, "user_id": principal.actor_id}
+    if "request_id" in parameters or accepts_kwargs:
+        kwargs["request_id"] = request_id
+    if "security_context" in parameters or accepts_kwargs:
+        kwargs["security_context"] = principal.security_context
+    return agent.run(query, **kwargs)
+
+
+def _principal_session_id(
+    session_id: str | None,
+    principal: AuthenticatedPrincipal,
+) -> str | None:
+    if session_id is None:
+        return None
+    subject = principal.security_context.claims.get("subject")
+    if not isinstance(subject, str) or not subject:
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+    subject_key = hashlib.sha256(subject.encode("utf-8")).hexdigest()[:20]
+    return f"{subject_key}:{session_id}"
+
+
 @asynccontextmanager
 async def lifespan(_application):
     yield
@@ -210,13 +246,15 @@ app.add_middleware(
 def run_agent(
     payload: AgentRunRequest,
     request: Request,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
     agent=Depends(get_agent),
 ):
+    principal.require_customer_access(_extract_customer_ids(payload.query, None))
     logger.info(
         "api.agent.request",
         extra={
             "session_id": payload.session_id,
-            "user_id": payload.user_id,
+            "user_id": principal.actor_id,
             "path": request.url.path,
         },
     )
@@ -225,18 +263,25 @@ def run_agent(
     emit_audit(make_event("request_started", request_id=request_id, session_id=payload.session_id, status="started", metadata={"endpoint": "agent"}))
     try:
         run_kwargs = {
-            "session_id": payload.session_id,
-            "user_id": payload.user_id,
+            "session_id": _principal_session_id(payload.session_id, principal),
+            "user_id": principal.actor_id,
         }
-        if "request_id" in inspect.signature(agent.run).parameters:
+        run_parameters = inspect.signature(agent.run).parameters
+        accepts_kwargs = any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD
+            for parameter in run_parameters.values()
+        )
+        if "request_id" in run_parameters or accepts_kwargs:
             run_kwargs["request_id"] = request_id
+        if "security_context" in run_parameters or accepts_kwargs:
+            run_kwargs["security_context"] = principal.security_context
         response = agent.run(payload.query, **run_kwargs)
     except Exception as exc:
         logger.exception(
             "api.agent.unhandled_error",
             extra={
                 "session_id": payload.session_id,
-                "user_id": payload.user_id,
+                "user_id": principal.actor_id,
             },
         )
         raise HTTPException(
@@ -247,6 +292,8 @@ def run_agent(
     serialized = _serialize_response(response)
     if serialized.request_id == "unknown":
         serialized.request_id = request_id
+    serialized.user_id = principal.actor_id
+    serialized.session_id = payload.session_id
     emit_audit(make_event("request_completed", request_id=serialized.request_id, session_id=payload.session_id, status="completed" if serialized.success else "failed", metadata={"endpoint": "agent"}))
     return serialized
 
@@ -255,8 +302,10 @@ def run_agent(
 def run_orchestrator(
     payload: AgentRunRequest,
     request: Request,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
     orchestrator=Depends(get_orchestrator),
 ):
+    principal.require_global_customer_access()
     request_id = str(uuid.uuid4())
     logger.info(
         "api.orchestrator.request",
@@ -267,8 +316,8 @@ def run_orchestrator(
     try:
         response = orchestrator.run(
             orchestration_request,
-            session_id=payload.session_id,
-            user_id=payload.user_id,
+            session_id=_principal_session_id(payload.session_id, principal),
+            user_id=principal.actor_id,
         )
     except Exception as exc:
         logger.exception("api.orchestrator.unhandled_error")
@@ -277,6 +326,8 @@ def run_orchestrator(
     serialized = _serialize_response(response)
     if serialized.request_id == "unknown":
         serialized.request_id = request_id
+    serialized.user_id = principal.actor_id
+    serialized.session_id = payload.session_id
     emit_audit(make_event("request_completed", request_id=request_id, session_id=payload.session_id, orchestration_id=serialized.orchestration_id, status="completed" if serialized.success else "failed", metadata={"endpoint": "orchestrator"}))
     return serialized
 
@@ -567,32 +618,18 @@ def _serialize_agent_observations(observations: list[Any]) -> list[dict[str, Any
 
 
 @app.post("/api/v1/fraud/investigate", response_model=FraudInvestigationResponse)
-def investigate_fraud(payload: FraudInvestigationRequest):
+def investigate_fraud(
+    payload: FraudInvestigationRequest,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
     request_id = str(uuid.uuid4())
     session_id = payload.session_id or str(uuid.uuid4())
-    actor = payload.user_id or "investigator"
-    emit_audit(make_event(
-        "request_started",
-        request_id=request_id,
-        session_id=session_id,
-        status="started",
-        metadata={"endpoint": "fraud_investigate"},
-    ))
-    try:
-        real_agent = get_real_agent()
-    except Exception as exc:
-        logger.exception("api.fraud.composition_error")
-        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "configuration"}))
-        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Real fraud composition is unavailable. Initialize the SQLite fraud dataset and configure the Neo4j resources.", trace=_serialize_trace(request_id), metadata={"failure_category": "configuration", "authoritative": True, "retryable": False})
+    execution_session_id = _principal_session_id(session_id, principal)
+    actor = principal.actor_id
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
     unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
-    customer_id = customer_ids[0] if customer_ids else None
-    has_investigation_intent = bool(re.search(
-        r"\b(investigat(?:e|ion|ing)|suspicious|customer|compare)\b",
-        payload.query,
-        re.IGNORECASE,
-    ))
-    session_key = (session_id, actor)
+    principal.require_customer_access(customer_ids)
+    session_key = (execution_session_id or session_id, actor)
     previous_turn = _session_customer_ids.get(session_key)
     is_explicit_follow_up = bool(
         not customer_ids
@@ -602,6 +639,14 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             [{"query": previous_turn[1], "response": ""}],
         ) is not None
     )
+    if is_explicit_follow_up and previous_turn is not None:
+        principal.require_customer_access([previous_turn[0]])
+    customer_id = customer_ids[0] if customer_ids else None
+    has_investigation_intent = bool(re.search(
+        r"\b(investigat(?:e|ion|ing)|suspicious|customer|compare)\b",
+        payload.query,
+        re.IGNORECASE,
+    ))
     is_reference_question = bool(
         re.search(
             r"^\s*(?:what|how|why|explain|describe|define)\b",
@@ -636,6 +681,19 @@ def investigate_fraud(payload: FraudInvestigationRequest):
                 "authoritative": True,
             },
         )
+    emit_audit(make_event(
+        "request_started",
+        request_id=request_id,
+        session_id=session_id,
+        status="started",
+        metadata={"endpoint": "fraud_investigate"},
+    ))
+    try:
+        real_agent = get_real_agent()
+    except Exception as exc:
+        logger.exception("api.fraud.composition_error")
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "configuration"}))
+        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Real fraud composition is unavailable. Initialize the SQLite fraud dataset and configure the Neo4j resources.", trace=_serialize_trace(request_id), metadata={"failure_category": "configuration", "authoritative": True, "retryable": False})
     if (
         not customer_ids
         and has_investigation_intent
@@ -793,16 +851,20 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             "accounts",
             "connections",
             "device_count",
+            "timeline",
+            "alert_transactions",
+            "correlated_analysis",
             "comparison",
         }
         or re.search(r"\bwhy\b.*\brisk\b", payload.query, re.IGNORECASE)
     )
     if has_retrieval_task or requires_synthesis:
-        response = real_agent.run(
+        response = _run_agent_as_principal(
+            real_agent,
             payload.query,
-            session_id=session_id,
-            user_id=actor,
+            session_id=execution_session_id or session_id,
             request_id=request_id,
+            principal=principal,
         )
         observations = response.trace or []
         rag_references, rag_retrieval = _rag_contract_from_observations(observations)
@@ -840,6 +902,9 @@ def investigate_fraud(payload: FraudInvestigationRequest):
                 "accounts",
                 "connections",
                 "device_count",
+                "timeline",
+                "alert_transactions",
+                "correlated_analysis",
                 "comparison",
             }
             and response.success
@@ -887,6 +952,9 @@ def investigate_fraud(payload: FraudInvestigationRequest):
                 "accounts",
                 "connections",
                 "device_count",
+                "timeline",
+                "alert_transactions",
+                "correlated_analysis",
                 "comparison",
             }
             else "risk_explanation"
@@ -946,7 +1014,12 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             "references": [],
             "error": None,
         }
-        context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
+        context = AgentContext(
+            request_id=request_id,
+            session_id=execution_session_id or session_id,
+            user_id=actor,
+            security_context=principal.security_context,
+        )
         try:
             aggregate_result = workflow.execute(
                 dict(workflow_task.input),
@@ -1008,7 +1081,12 @@ def investigate_fraud(payload: FraudInvestigationRequest):
 
     if customer_id:
         _session_customer_ids[session_key] = (customer_id, payload.query)
-        context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
+        context = AgentContext(
+            request_id=request_id,
+            session_id=execution_session_id or session_id,
+            user_id=actor,
+            security_context=principal.security_context,
+        )
         try:
             result = workflow.execute(
                 {
@@ -1102,7 +1180,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             metadata=metadata,
         )
 
-    response = real_agent.run(payload.query, session_id=session_id, user_id=actor, request_id=request_id)
+    response = _run_agent_as_principal(
+        real_agent,
+        payload.query,
+        session_id=execution_session_id or session_id,
+        request_id=request_id,
+        principal=principal,
+    )
     emit_audit(make_event(
         "request_completed",
         request_id=request_id,
@@ -1116,8 +1200,12 @@ def investigate_fraud(payload: FraudInvestigationRequest):
 
 
 @app.get("/api/v1/dashboard/overview", response_model=DashboardOverviewResponse)
-def dashboard_overview():
+def dashboard_overview(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
     """Return bounded SQLite aggregates and independently verified source status."""
+    principal.require_actor("investigator")
+    principal.require_scope("fraud:dashboard:read")
     data: dict[str, Any] = {}
     sqlite_status = DashboardSourceStatus(
         state="unavailable",
@@ -1203,7 +1291,9 @@ def dashboard_overview():
 
 
 @app.get("/api/v1/status")
-def system_status():
+def system_status(
+    _principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
     config = load_config_from_env()
     components: dict[str, dict[str, str]] = {}
 
@@ -1268,7 +1358,12 @@ def ready():
 
 
 @app.get("/api/v1/orchestrator/{request_id}/trace")
-def get_orchestration_trace(request_id: str):
+def get_orchestration_trace(
+    request_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
+    principal.require_actor("investigator")
+    principal.require_scope("fraud:audit:read")
     events = []
     for event in get_events():
         payload = redact_sensitive_data(asdict(event))

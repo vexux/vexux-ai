@@ -259,6 +259,7 @@ class FraudInvestigationWorkflow:
                             requested_id,
                             actor=actor,
                             request_id=context.request_id,
+                            security_context=context.security_context,
                         ))
                     except (WorkflowExecutionError, RuntimeError) as exc:
                         if (
@@ -288,6 +289,7 @@ class FraudInvestigationWorkflow:
                         customer_ids[0],
                         actor=actor,
                         request_id=context.request_id,
+                        security_context=context.security_context,
                     )
                     if re.search(
                         r"\bwhy\b.*\brisk\b",
@@ -304,6 +306,7 @@ class FraudInvestigationWorkflow:
                             customer_id,
                             actor=actor,
                             request_id=context.request_id,
+                            security_context=context.security_context,
                         ))
                     except WorkflowExecutionError as exc:
                         if exc.failure_category == "not_found":
@@ -325,12 +328,34 @@ class FraudInvestigationWorkflow:
                         for item in workflow_input.get("unsupported_entities", [])
                     ],
                 )
+            if query_kind == "correlated_analysis":
+                customer_id = workflow_input.get("customer_id")
+                if not is_customer_id(str(customer_id or "")):
+                    raise WorkflowExecutionError(
+                        "Correlated analysis requires a supported customer ID.",
+                        terminal=True,
+                        retryable=False,
+                        authoritative=True,
+                        failure_category="unsupported_identifier",
+                    )
+                for resource_type, resource_name in (
+                    ("knowledge_graph", "customer_graph"),
+                    ("knowledge_source", "business_db"),
+                ):
+                    self.service._authorize(actor, resource_type, resource_name)
+                return self._run_correlated_analysis(
+                    str(customer_id).upper(),
+                    workflow_input,
+                    context,
+                )
             if query_kind in {
                 "transactions",
                 "alerts",
                 "accounts",
                 "connections",
                 "device_count",
+                "timeline",
+                "alert_transactions",
             }:
                 customer_ids = workflow_input.get("customer_ids")
                 if not isinstance(customer_ids, list):
@@ -414,7 +439,7 @@ class FraudInvestigationWorkflow:
     ) -> FraudQueryResult:
         customer_id = workflow_input["customer_id"]
         query_kind = workflow_input["query_kind"]
-        source = "customer_graph" if query_kind == "connections" else "business_db"
+        source = "customer_graph" if query_kind in {"connections", "device_count"} else "business_db"
         if query_kind == "transactions":
             query = (
                 "SELECT transaction_id, account_id, customer_id, merchant_id, "
@@ -431,6 +456,30 @@ class FraudInvestigationWorkflow:
             query = (
                 "SELECT account_id, customer_id "
                 "FROM accounts WHERE customer_id = %s ORDER BY account_id LIMIT 50"
+            )
+        elif query_kind == "alert_transactions":
+            query = (
+                "SELECT a.alert_id, a.transaction_id, a.customer_id, "
+                "a.alert_type, a.severity, a.status AS alert_status, "
+                "a.created_at AS alert_created_at, t.account_id, t.merchant_id, "
+                "t.amount, t.currency, t.status AS transaction_status, "
+                "t.occurred_at FROM fraud_alerts AS a "
+                "JOIN transactions AS t ON t.transaction_id = a.transaction_id "
+                "AND t.customer_id = a.customer_id "
+                "WHERE a.customer_id = %s "
+                "ORDER BY a.created_at DESC, t.occurred_at DESC LIMIT 50"
+            )
+        elif query_kind == "timeline":
+            query = (
+                "SELECT 'transaction' AS record_type, NULL AS alert_id, "
+                "transaction_id, customer_id, occurred_at AS event_time, "
+                "amount, status, account_id, merchant_id, NULL AS alert_type, "
+                "NULL AS severity FROM transactions WHERE customer_id = %s "
+                "UNION ALL SELECT 'alert' AS record_type, alert_id, "
+                "transaction_id, customer_id, created_at AS event_time, "
+                "NULL AS amount, status, NULL AS account_id, NULL AS merchant_id, "
+                "alert_type, severity FROM fraud_alerts WHERE customer_id = %s "
+                "ORDER BY event_time, record_type, transaction_id LIMIT 100"
             )
         else:
             query = f"Retrieve {query_kind} for {customer_id}"
@@ -470,7 +519,11 @@ class FraudInvestigationWorkflow:
                 else {
                     "query": query,
                     "source": source,
-                    "parameters": (customer_id,),
+                    "parameters": (
+                        (customer_id, customer_id)
+                        if query_kind == "timeline"
+                        else (customer_id,)
+                    ),
                 }
             ),
             expected_output=f"{query_kind} for {customer_id}",
@@ -498,6 +551,25 @@ class FraudInvestigationWorkflow:
                 "value": len(devices),
                 "basis": "Distinct Device nodes connected by USES relationships.",
             }
+        elif query_kind == "timeline":
+            transaction_count = sum(
+                item.get("record_type") == "transaction" for item in records
+            )
+            alert_count = sum(
+                item.get("record_type") == "alert" for item in records
+            )
+            calculation = {
+                "name": "chronological_event_window",
+                "event_count": len(records),
+                "transaction_count": transaction_count,
+                "alert_count": alert_count,
+                "first_event": records[0].get("event_time") if records else None,
+                "last_event": records[-1].get("event_time") if records else None,
+                "basis": (
+                    "Chronologically ordered transaction and alert records; "
+                    "no causal relationship is inferred."
+                ),
+            }
         return FraudQueryResult(
             subject_ids=[customer_id],
             query_label=query_kind,
@@ -506,6 +578,168 @@ class FraudInvestigationWorkflow:
                 "customer_graph" if is_graph_query else source
             ],
             calculation=calculation,
+            analysis_depth=workflow_input.get("analysis_depth", "simple"),
+        )
+
+    def _run_correlated_analysis(
+        self,
+        customer_id: str,
+        workflow_input: dict[str, Any],
+        context: AgentContext,
+    ) -> FraudQueryAggregateResult:
+        operations = workflow_input.get("operations")
+        allowed_operations = {
+            "transactions",
+            "alerts",
+            "connections",
+            "alert_transactions",
+        }
+        if not isinstance(operations, list) or not operations or any(
+            operation not in allowed_operations for operation in operations
+        ):
+            raise WorkflowExecutionError(
+                "Correlated analysis requires supported, bounded operations.",
+                terminal=True,
+                retryable=False,
+                authoritative=True,
+                failure_category="invalid_plan",
+            )
+
+        steps = [
+            InvestigationStep(
+                "resolve_analysis_subject",
+                "retrieve",
+                "customer_graph",
+                {
+                    "query": f"Resolve customer {customer_id}",
+                    "source": "customer_graph",
+                    "operation": "get_node",
+                    "params": {"node_id": customer_id},
+                },
+                "customer subject",
+                max_retries=self.max_retries_per_step,
+            )
+        ]
+        step_specs = {
+            "transactions": (
+                "analysis_transactions",
+                "business_db",
+                {
+                    "query": (
+                        "SELECT transaction_id, account_id, customer_id, "
+                        "merchant_id, amount, status, occurred_at "
+                        "FROM transactions WHERE customer_id = %s "
+                        "ORDER BY occurred_at DESC LIMIT 50"
+                    ),
+                    "source": "business_db",
+                    "parameters": (customer_id,),
+                },
+            ),
+            "alerts": (
+                "analysis_alerts",
+                "business_db",
+                {
+                    "query": (
+                        "SELECT alert_id, customer_id, transaction_id, "
+                        "alert_type, severity, status, created_at "
+                        "FROM fraud_alerts WHERE customer_id = %s "
+                        "ORDER BY created_at DESC LIMIT 50"
+                    ),
+                    "source": "business_db",
+                    "parameters": (customer_id,),
+                },
+            ),
+            "alert_transactions": (
+                "analysis_alert_transactions",
+                "business_db",
+                {
+                    "query": (
+                        "SELECT a.alert_id, a.transaction_id, a.customer_id, "
+                        "a.alert_type, a.severity, a.status AS alert_status, "
+                        "a.created_at AS alert_created_at, t.amount, "
+                        "t.status AS transaction_status, t.occurred_at "
+                        "FROM fraud_alerts AS a JOIN transactions AS t "
+                        "ON t.transaction_id = a.transaction_id "
+                        "AND t.customer_id = a.customer_id "
+                        "WHERE a.customer_id = %s "
+                        "ORDER BY a.created_at DESC LIMIT 50"
+                    ),
+                    "source": "business_db",
+                    "parameters": (customer_id,),
+                },
+            ),
+            "connections": (
+                "analysis_connections",
+                "customer_graph",
+                {
+                    "query": f"Retrieve customer relationships for {customer_id}",
+                    "source": "customer_graph",
+                    "operation": "get_neighbors",
+                    "params": {"node_id": customer_id, "direction": "both"},
+                },
+            ),
+        }
+        operation_steps: dict[str, str] = {}
+        for operation in dict.fromkeys(operations):
+            step_id, resource, task_input = step_specs[operation]
+            operation_steps[step_id] = operation
+            steps.append(
+                InvestigationStep(
+                    step_id,
+                    "retrieve",
+                    resource,
+                    task_input,
+                    f"{operation} for {customer_id}",
+                    ["resolve_analysis_subject"],
+                    self.max_retries_per_step,
+                )
+            )
+
+        plan = InvestigationPlan(
+            goal=f"Correlate requested evidence for {customer_id}",
+            subject_id=customer_id,
+            steps=steps,
+            max_steps=min(10, len(steps)),
+            max_replans=0,
+        )
+        plan.validate()
+        outputs: dict[str, Any] = {}
+        failures: dict[str, str] = {}
+        results: list[FraudQueryResult] = []
+
+        for step in plan.steps:
+            if any(dependency not in outputs for dependency in step.depends_on):
+                raise RuntimeError(
+                    f"Correlated analysis step '{step.id}' has an unresolved dependency."
+                )
+            try:
+                self._execute_step(step, context)
+            except PermissionError:
+                raise
+            except RuntimeError as exc:
+                if step.id == "resolve_analysis_subject":
+                    raise
+                failures[step.resource or step.id] = classify_error(str(exc))
+                continue
+            outputs[step.id] = step.output
+            operation = operation_steps.get(step.id)
+            if operation is None:
+                continue
+            results.append(
+                FraudQueryResult(
+                    subject_ids=[customer_id],
+                    query_label=operation,
+                    records=self._results(step.output),
+                    resources_consulted=[step.resource or "unknown"],
+                    analysis_depth="complex",
+                )
+            )
+
+        return FraudQueryAggregateResult(
+            requested_entities=[customer_id],
+            results=results,
+            source_failures=failures,
+            analysis_depth="complex",
         )
 
     def plan_query(
@@ -526,7 +760,17 @@ class FraudInvestigationWorkflow:
             normalized,
         ))
         comparison_intent = bool(re.search(r"\bcompare|comparison\b", normalized))
+        complex_analysis_intent = bool(re.search(
+            r"\b(?:pattern\w*|correlat\w*|across|combined|timeline|chronolog\w*|sequence)\b",
+            normalized,
+        ))
         target_patterns = (
+            ("timeline", r"\b(?:timeline|chronolog\w*|sequence|over time)\b"),
+            (
+                "alert_transactions",
+                r"\b(?:transactions?.*(?:linked|associated|flagged).*(?:alerts?)|"
+                r"alerts?.*(?:linked|associated).*(?:transactions?))\b",
+            ),
             ("device_count", r"\bhow many\b.*\bdevices?\b|\bdevice count\b|\bcount\b.*\bdevices?\b"),
             ("transactions", r"\btransactions?\b"),
             ("alerts", r"\balerts?\b"),
@@ -548,7 +792,13 @@ class FraudInvestigationWorkflow:
 
         # A policy question mentioning an example customer is still policy-only
         # unless operational evidence or a full investigation was requested.
-        if explicit_policy and not investigation_intent and targeted_kind is None and not comparison_intent:
+        if (
+            explicit_policy
+            and not investigation_intent
+            and targeted_kind is None
+            and not comparison_intent
+            and not complex_analysis_intent
+        ):
             policy_task = self._policy_query_task(query)
             if policy_task is not None:
                 return policy_task
@@ -558,7 +808,12 @@ class FraudInvestigationWorkflow:
             if policy_task is not None:
                 return policy_task
 
-        has_customer_intent = investigation_intent or comparison_intent or targeted_kind is not None
+        has_customer_intent = (
+            investigation_intent
+            or comparison_intent
+            or targeted_kind is not None
+            or complex_analysis_intent
+        )
         if not customer_ids and unsupported_ids and has_customer_intent:
             return Task(
                 id="task-1",
@@ -577,8 +832,17 @@ class FraudInvestigationWorkflow:
             query_kind = "comparison" if len(customer_ids) >= 2 else "clarification_required"
         elif investigation_intent:
             query_kind = "investigation"
+        elif customer_ids and re.search(
+            r"\b(?:timeline|chronolog\w*|sequence|over time)\b",
+            normalized,
+        ):
+            query_kind = "timeline"
+        elif complex_analysis_intent and customer_ids:
+            query_kind = "correlated_analysis"
         elif targeted_kind is not None:
             query_kind = targeted_kind if customer_ids else "clarification_required"
+        elif complex_analysis_intent:
+            query_kind = "clarification_required"
         else:
             query_kind = None
 
@@ -595,13 +859,42 @@ class FraudInvestigationWorkflow:
                     },
                     metadata={"capability": "workflow", "workflow": self.name},
                 )
+            analysis_depth = (
+                "complex"
+                if query_kind in {"correlated_analysis", "timeline"}
+                else "intermediate"
+                if query_kind in {"comparison", "alert_transactions", "connections"}
+                else "simple"
+            )
             inputs: dict[str, Any] = {
                 "workflow": self.name,
                 "query": query,
                 "query_kind": query_kind,
                 "customer_ids": customer_ids,
                 "unsupported_entities": unsupported_ids,
+                "analysis_depth": analysis_depth,
             }
+            if query_kind == "correlated_analysis":
+                mentions_transactions = bool(re.search(r"\btransactions?\b", normalized))
+                mentions_alerts = bool(re.search(r"\balerts?\b", normalized))
+                mentions_connections = bool(
+                    re.search(r"\b(?:devices?|connections?|relationships?)\b", normalized)
+                )
+                if mentions_transactions and mentions_alerts:
+                    operations = ["alert_transactions"]
+                else:
+                    operations = []
+                    if mentions_transactions:
+                        operations.append("transactions")
+                    if mentions_alerts:
+                        operations.append("alerts")
+                    if mentions_connections:
+                        operations.append("connections")
+                    if not operations:
+                        operations = ["transactions", "alerts", "connections"]
+                if mentions_connections and "connections" not in operations:
+                    operations.append("connections")
+                inputs["operations"] = operations
             if customer_ids:
                 inputs["customer_id"] = customer_ids[0]
             workflow_task = Task(
@@ -751,6 +1044,14 @@ class FraudInvestigationWorkflow:
             step.attempts += 1
             result: ExecutionResult = self.execution_manager.execute(task, context)
             observation = self.observer.observe(result, task)
+            if isinstance(result.metadata, dict) and result.metadata.get(
+                "authorization_denied"
+            ):
+                step.status = StepStatus.FAILED
+                step.error = observation.error or "authorization denied"
+                raise PermissionError(
+                    "The requested fraud resource is not authorized."
+                )
             if observation.success or (
                 result.error == "No sufficiently relevant retrieval context found"
                 and isinstance(result.output, dict)
@@ -814,10 +1115,15 @@ class FraudInvestigationWorkflow:
         customer_id: str,
         actor: str = DEFAULT_ACTOR,
         request_id: str | None = None,
+        security_context=None,
     ) -> InvestigationResult:
         plan = self.create_plan(customer_id)
         correlation_id = request_id or str(uuid.uuid4())
-        context = AgentContext(request_id=correlation_id, user_id=actor)
+        context = AgentContext(
+            request_id=correlation_id,
+            user_id=actor,
+            security_context=security_context,
+        )
         self._audit("investigation_started", correlation_id, status="started",
                     metadata={"subject_id": customer_id, "goal": plan.goal})
         self._audit("plan_created", correlation_id, status="created",

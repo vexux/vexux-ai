@@ -5,6 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app, get_agent, get_real_agent
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.contracts.identity import SecurityContext
 from core.contracts.observation import Observation
 from core.contracts.response import AgentResponse
 
@@ -29,6 +31,39 @@ def client_for(response):
     return TestClient(app), fake
 
 
+def _test_principal(actor_id="investigator"):
+    role_scope = (
+        "fraud:investigator"
+        if actor_id == "investigator"
+        else "fraud:support"
+    )
+    scopes = frozenset({
+        role_scope,
+        "fraud:customer:*",
+        "fraud:dashboard:read",
+        "fraud:audit:read",
+    })
+    return AuthenticatedPrincipal(
+        actor_id=actor_id,
+        security_context=SecurityContext(
+            actor_id=actor_id,
+            roles=(role_scope,),
+            claims={
+                "subject": "test-user",
+                "scopes": tuple(sorted(scopes)),
+                "customer_ids": (),
+                "global_customer_access": True,
+            },
+            authentication_method="test-override",
+        ),
+        scopes=scopes,
+    )
+
+
+def setup_function():
+    app.dependency_overrides[get_authenticated_principal] = _test_principal
+
+
 def teardown_function():
     app.dependency_overrides.clear()
 
@@ -50,7 +85,7 @@ def test_successful_request_response_structure():
     assert response.json() == {
         "request_id": "request-1",
         "session_id": None,
-        "user_id": None,
+        "user_id": "investigator",
         "success": True,
         "output": "hello",
         "error": None,
@@ -59,7 +94,7 @@ def test_successful_request_response_structure():
     assert fake.calls == [{
         "query": "Hello",
         "session_id": None,
-        "user_id": None,
+        "user_id": "investigator",
     }]
 
 
@@ -77,7 +112,7 @@ def test_retrieval_request():
 
     assert response.status_code == 200
     assert response.json()["output"]["context_found"] is True
-    assert fake.calls[0]["session_id"] == "session-a"
+    assert fake.calls[0]["session_id"].endswith(":session-a")
 
 
 def test_tool_request():
@@ -183,12 +218,33 @@ def test_session_and_user_id_propagation():
 
     assert response.status_code == 200
     assert response.json()["session_id"] == "session-a"
-    assert response.json()["user_id"] == "user-a"
-    assert fake.calls[0] == {
-        "query": "Follow up",
-        "session_id": "session-a",
-        "user_id": "user-a",
-    }
+    assert response.json()["user_id"] == "investigator"
+    assert fake.calls[0]["query"] == "Follow up"
+    assert fake.calls[0]["session_id"].endswith(":session-a")
+    assert fake.calls[0]["user_id"] == "investigator"
+
+
+def test_request_body_cannot_select_authenticated_actor():
+    app.dependency_overrides[get_authenticated_principal] = lambda: _test_principal(
+        "support_user"
+    )
+    client, fake = client_for(AgentResponse(
+        success=True,
+        output="ok",
+        metadata={"request_id": "request-actor"},
+    ))
+
+    response = client.post(
+        "/api/v1/agent/run",
+        json={
+            "query": "Hello",
+            "user_id": "investigator",
+        },
+    )
+
+    assert response.status_code == 200
+    assert fake.calls[0]["user_id"] == "support_user"
+    assert response.json()["user_id"] == "support_user"
 
 
 def test_unhandled_agent_exception_is_generic_500():

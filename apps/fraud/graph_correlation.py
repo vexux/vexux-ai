@@ -31,37 +31,105 @@ def correlate_investigation_graph_results(
     case_ids: set[str] = set()
     device_ids: set[str] = set()
     related_customers: set[str] = set()
-    observed_customer_ids: set[str] = set()
-
-    for result in results:
-        if not isinstance(result, dict):
-            continue
-        graph_name = result.get("graph_name") or result.get("source") or "unknown_graph"
-        for item in _flatten_graph_items(result.get("result")):
-            if isinstance(item.get("node"), dict):
-                node = item["node"]
-            elif isinstance(item.get("relationship"), dict):
-                node = item["relationship"]
-            else:
-                node = item
-
-            account_id = _extract_identifier(node, "account_id")
-            case_id = _extract_identifier(node, "case_id")
-            device_id = _extract_identifier(node, "device_id")
-            observed_customer_id = _extract_identifier(node, "customer_id")
-            if observed_customer_id:
-                observed_customer_ids.add(observed_customer_id)
-            if account_id:
-                account_ids.add(account_id)
-            if case_id:
-                case_ids.add(case_id)
-            if device_id:
-                device_ids.add(device_id)
-            if observed_customer_id and observed_customer_id != customer_id and customer_id:
-                related_customers.add(observed_customer_id)
+    source_graphs: set[str] = set()
+    graph_results = [
+        result for result in results if isinstance(result, dict)
+    ]
 
     if customer_id is None:
-        customer_id = next(iter(sorted(observed_customer_ids)), None)
+        for result in graph_results:
+            parameters = result.get("parameters")
+            if isinstance(parameters, dict):
+                candidate = parameters.get("node_id")
+                if isinstance(candidate, str) and candidate.startswith("C"):
+                    customer_id = candidate
+                    break
+
+    if customer_id:
+        for result in graph_results:
+            graph_name = result.get("graph_name") or result.get("source")
+            if not isinstance(graph_name, str) or not graph_name.strip():
+                continue
+            parameters = result.get("parameters")
+            request_node = (
+                parameters.get("node_id")
+                if isinstance(parameters, dict)
+                else None
+            )
+            for item in _flatten_graph_items(result.get("result")):
+                relationship = item.get("relationship")
+                node = item.get("node")
+                if not isinstance(relationship, dict) or not isinstance(node, dict):
+                    continue
+                source_id = relationship.get("source")
+                target_id = relationship.get("target")
+                node_id = node.get("id")
+                if not all(
+                    isinstance(value, str) and value
+                    for value in (source_id, target_id, node_id)
+                ):
+                    continue
+                endpoints = {source_id, target_id}
+                if node_id not in endpoints:
+                    continue
+                source_graphs.add(graph_name)
+
+                if customer_id in endpoints:
+                    neighbor_id = (
+                        target_id if source_id == customer_id else source_id
+                    )
+                    account_id = _extract_identifier(node, "account_id")
+                    case_id = _extract_identifier(node, "case_id")
+                    device_id = _extract_identifier(node, "device_id")
+                    label = str(node.get("label") or "").lower()
+                    if account_id and label == "account":
+                        account_ids.add(account_id)
+                    if case_id and label in {"fraudcase", "fraud_case", "case"}:
+                        case_ids.add(case_id)
+                    if device_id and label == "device":
+                        device_ids.add(device_id)
+                    if (
+                        neighbor_id != customer_id
+                        and label == "customer"
+                        and node_id == neighbor_id
+                    ):
+                        related_customers.add(neighbor_id)
+
+    for result in graph_results:
+        graph_name = result.get("graph_name") or result.get("source")
+        parameters = result.get("parameters")
+        request_node = (
+            parameters.get("node_id")
+            if isinstance(parameters, dict)
+            else None
+        )
+        if (
+            not isinstance(graph_name, str)
+            or not isinstance(request_node, str)
+            or request_node not in device_ids
+        ):
+            continue
+        for item in _flatten_graph_items(result.get("result")):
+            relationship = item.get("relationship")
+            node = item.get("node")
+            if not isinstance(relationship, dict) or not isinstance(node, dict):
+                continue
+            source_id = relationship.get("source")
+            target_id = relationship.get("target")
+            node_id = node.get("id")
+            if (
+                not isinstance(source_id, str)
+                or not isinstance(target_id, str)
+                or node_id not in {source_id, target_id}
+            ):
+                continue
+            if (
+                str(node.get("label") or "").lower() == "customer"
+                and node_id != customer_id
+                and node_id
+            ):
+                related_customers.add(node_id)
+                source_graphs.add(graph_name)
 
     accounts = sorted(account_ids)
     cases = sorted(case_ids)
@@ -88,6 +156,7 @@ def correlate_investigation_graph_results(
             "case_ids": cases,
             "device_ids": devices,
             "related_customers": other_customers,
+            "source_graphs": sorted(source_graphs),
         },
         "facts": facts,
     }

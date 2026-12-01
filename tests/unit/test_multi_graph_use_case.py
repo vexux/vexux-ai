@@ -113,6 +113,49 @@ def test_cross_graph_correlation_uses_explicit_identifiers_only():
     assert "facts" not in result
 
 
+def test_graph_correlation_rejects_customer_cooccurrence_without_edge_provenance():
+    correlation = correlate_investigation_graph_results(
+        [
+            {
+                "graph_name": "customer_graph",
+                "parameters": {"node_id": "D500"},
+                "result": [
+                    {
+                        "node": {
+                            "id": "C2001",
+                            "label": "Customer",
+                            "properties": {"customer_id": "C2001"},
+                        },
+                    },
+                ],
+            },
+            {
+                "graph_name": "fraud_graph",
+                "parameters": {"node_id": "D500"},
+                "result": [
+                    {
+                        "relationship": {
+                            "source": "C3001",
+                            "target": "D500",
+                            "type": "LINKED_TO",
+                        },
+                        "node": {
+                            "id": "C2001",
+                            "label": "Customer",
+                            "properties": {"customer_id": "C2001"},
+                        },
+                    },
+                ],
+            },
+        ],
+        customer_id="C1001",
+    )
+
+    assert correlation["summary"]["related_customers"] == []
+    assert correlation["summary"]["device_ids"] == []
+    assert correlation["facts"] == []
+
+
 def test_generic_multi_graph_execution_returns_schema_neutral_results_and_evidence():
     registry = build_fraud_investigation_graphs()
     request = create_fraud_investigation_request(

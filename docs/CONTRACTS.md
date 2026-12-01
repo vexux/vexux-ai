@@ -16,13 +16,27 @@ the existing controlled `AgentResponse` semantics.
 `POST /api/v1/fraud/investigate` uses the registered fraud workflow's
 deterministic intent plan. Explicit investigations retain the investigation
 report contract; targeted transaction, alert, account, connection, device-count,
-and comparison requests run through the same workflow and Agent response
-synthesis path. The endpoint returns the synthesized `output` and preserves
-authoritative structured workflow data under `metadata.structured_result`.
+timeline, alert-linked transaction, correlated-analysis, and comparison
+requests run through the same workflow and Agent response synthesis path.
+Complex correlated analysis uses a bounded `InvestigationPlan`; source failures
+remain visible as partial structured results. The endpoint returns the
+synthesized `output` and preserves authoritative structured workflow data under
+`metadata.structured_result`.
 `metadata.request_status` distinguishes request-level partial completion from
 an individual investigation's status. Customer routing accepts only the
 supported `C####` customer identifier convention; other entity identifiers are
 reported as unsupported and are not treated as customers.
+
+Protected API routes require trusted ASGI authentication middleware to populate
+`scope["user"]` and `scope["auth"]`; no authentication provider is configured
+by the application itself. Missing identity returns 401, and missing role,
+customer, dashboard, or audit scopes return 403. The body `user_id` is accepted
+for request compatibility but never selects the security actor. Customer reads
+require `fraud:investigator` or `fraud:support` and either a scope such as
+`fraud:customer:C1001` for every requested customer or the privileged
+`fraud:customer:*` scope. The Orchestrator API requires global customer scope.
+Dashboard and trace access additionally require investigator role plus
+`fraud:dashboard:read` and `fraud:audit:read`, respectively.
 
 The API emits request start/completion audit events and the trace endpoint
 filters by request or orchestration ID. It never returns prompts, credentials,
@@ -74,11 +88,14 @@ Phase 3 `FraudInvestigationService` remains the source of deterministic
 correlation facts.
 
 `plan_query()` also routes bounded targeted reads: SQL-backed transactions,
-alerts, and accounts; graph-backed connections; and a deterministic distinct
-device count. It recognizes customer comparisons and sends policy-only or
-mixed operational/reference requests through the existing Agent plan and
-retrieval path. Targeted results carry a synthesis requirement so the
-`ResponseSynthesizer` can explain only the recorded rows, relationships, and
+alerts, accounts, alert/transaction joins, and chronological transaction/alert
+events; graph-backed connections; and a deterministic distinct device count.
+Explicit pattern/correlation requests use a bounded complex plan over requested
+SQLite and graph operations. Source failures are reported without discarding
+successful source results. It recognizes customer comparisons and sends
+policy-only or mixed operational/reference requests through the existing Agent
+plan and retrieval path. Targeted results carry a synthesis requirement so the
+`ResponseSynthesizer` can explain only recorded rows, relationships, and
 deterministic calculations. Graph routing requires an explicit entity ID and
 does not fall back to a default customer.
 

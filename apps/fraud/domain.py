@@ -471,6 +471,11 @@ class FraudQueryResult:
     resources_consulted: list[str]
     calculation: dict[str, Any] | None = None
     unsupported_entities: list[str] = field(default_factory=list)
+    analysis_depth: str = "simple"
+
+    def __post_init__(self):
+        if self.analysis_depth not in {"simple", "intermediate", "complex"}:
+            raise ValueError("analysis_depth must be simple, intermediate, or complex.")
 
     @property
     def requires_synthesis(self) -> bool:
@@ -484,6 +489,7 @@ class FraudQueryResult:
             "resources_consulted": list(self.resources_consulted),
             "calculation": dict(self.calculation) if self.calculation else None,
             "unsupported_entities": list(self.unsupported_entities),
+            "analysis_depth": self.analysis_depth,
         }
 
     def to_user_text(self, *, one_line: bool = False) -> str:
@@ -519,6 +525,12 @@ class FraudQueryAggregateResult:
     results: list[FraudQueryResult]
     unresolved_entities: list[str] = field(default_factory=list)
     unsupported_entities: list[str] = field(default_factory=list)
+    source_failures: dict[str, str] = field(default_factory=dict)
+    analysis_depth: str = "intermediate"
+
+    def __post_init__(self):
+        if self.analysis_depth not in {"simple", "intermediate", "complex"}:
+            raise ValueError("analysis_depth must be simple, intermediate, or complex.")
 
     @property
     def requires_synthesis(self) -> bool:
@@ -528,7 +540,7 @@ class FraudQueryAggregateResult:
     def outcome(self) -> str:
         return (
             "partial"
-            if self.unresolved_entities or self.unsupported_entities
+            if self.unresolved_entities or self.unsupported_entities or self.source_failures
             else "complete"
         )
 
@@ -543,6 +555,8 @@ class FraudQueryAggregateResult:
             ],
             "unresolved_entities": list(self.unresolved_entities),
             "unsupported_entities": list(self.unsupported_entities),
+            "source_failures": dict(self.source_failures),
+            "analysis_depth": self.analysis_depth,
             "results": [result.as_dict() for result in self.results],
         }
 
@@ -561,6 +575,19 @@ class FraudQueryAggregateResult:
             lines.append(
                 "Unsupported identifiers not investigated: "
                 + ", ".join(self.unsupported_entities)
+            )
+        if self.source_failures:
+            lines.append(
+                "Unavailable sources: "
+                + ", ".join(
+                    f"{source} ({failure})"
+                    for source, failure in sorted(self.source_failures.items())
+                )
+            )
+        if self.outcome == "partial":
+            lines.append(
+                "Results are partial; no conclusion should be drawn from evidence "
+                "that could not be retrieved."
             )
         text = "\n\n".join(lines)
         return " ".join(text.split()) if one_line else text

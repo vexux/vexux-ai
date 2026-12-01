@@ -17,7 +17,9 @@ from agent.observer import Observer
 from agent.planner import Planner
 from agent.response_synthesizer import ResponseSynthesizer
 from api.main import app, get_agent
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.context.context_manager import ContextManager
+from core.contracts.identity import SecurityContext
 from core.contracts.response import AgentResponse
 from core.tools.calculator import CalculatorTool
 from core.tools.registry import ToolRegistry
@@ -206,6 +208,22 @@ def run_agent_case(
     assertion(response, gateway, retrieval)
 
 
+def _evaluation_principal() -> AuthenticatedPrincipal:
+    scopes = frozenset({"fraud:investigator", "fraud:customer:*"})
+    context = SecurityContext(
+        actor_id="investigator",
+        roles=("fraud:investigator",),
+        claims={
+            "subject": "deterministic-evaluation",
+            "scopes": tuple(sorted(scopes)),
+            "customer_ids": (),
+            "global_customer_access": True,
+        },
+        authentication_method="evaluation-override",
+    )
+    return AuthenticatedPrincipal("investigator", context, scopes)
+
+
 def successful(response: AgentResponse) -> None:
     assert response.success is True, response.error
 
@@ -341,6 +359,7 @@ def make_cases() -> list[EvaluationCase]:
                 def run(self, query, session_id=None, user_id=None):
                     return fake_response
             app.dependency_overrides[get_agent] = lambda: FakeAgent()
+            app.dependency_overrides[get_authenticated_principal] = _evaluation_principal
             try:
                 response = TestClient(app).post("/api/v1/agent/run", json=body)
                 assert response.status_code == 200

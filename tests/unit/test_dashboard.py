@@ -3,8 +3,41 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from api.main import app
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.contracts.identity import SecurityContext
 from apps.fraud.data.dataset import generate_fraud_dataset
 from apps.fraud.data.sqlite_store import SQLiteFraudRepository
+
+
+def _dashboard_principal():
+    scopes = frozenset({
+        "fraud:investigator",
+        "fraud:customer:*",
+        "fraud:dashboard:read",
+    })
+    return AuthenticatedPrincipal(
+        actor_id="investigator",
+        security_context=SecurityContext(
+            actor_id="investigator",
+            roles=("fraud:investigator",),
+            claims={
+                "subject": "dashboard-test",
+                "scopes": tuple(sorted(scopes)),
+                "customer_ids": (),
+                "global_customer_access": True,
+            },
+            authentication_method="test-override",
+        ),
+        scopes=scopes,
+    )
+
+
+def setup_function():
+    app.dependency_overrides[get_authenticated_principal] = _dashboard_principal
+
+
+def teardown_function():
+    app.dependency_overrides.clear()
 
 
 class HealthyGraphSession:

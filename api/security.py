@@ -1,0 +1,106 @@
+"""Fail-closed identity boundary for API requests.
+
+An upstream ASGI authentication middleware must populate ``scope["user"]``
+and ``scope["auth"]``. This module deliberately does not implement or simulate
+authentication itself.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+from fastapi import HTTPException, Request
+
+from core.contracts.identity import SecurityContext
+
+
+_CUSTOMER_SCOPE = re.compile(r"^fraud:customer:(\*|C\d{4})$")
+_ROLE_ACTORS = {
+    "fraud:investigator": "investigator",
+    "fraud:support": "support_user",
+}
+
+
+@dataclass(frozen=True)
+class AuthenticatedPrincipal:
+    actor_id: str
+    security_context: SecurityContext
+    scopes: frozenset[str]
+
+    @property
+    def customer_ids(self) -> frozenset[str]:
+        return frozenset(
+            match.group(1)
+            for scope in self.scopes
+            if (match := _CUSTOMER_SCOPE.fullmatch(scope))
+            and match.group(1) != "*"
+        )
+
+    @property
+    def has_global_customer_access(self) -> bool:
+        return "fraud:customer:*" in self.scopes
+
+    def require_scope(self, scope: str) -> None:
+        if scope not in self.scopes:
+            raise HTTPException(status_code=403, detail="Access is not authorized.")
+
+    def require_actor(self, actor_id: str) -> None:
+        if self.actor_id != actor_id:
+            raise HTTPException(status_code=403, detail="Access is not authorized.")
+
+    def require_customer_access(self, customer_ids: list[str]) -> None:
+        requested = {customer_id.upper() for customer_id in customer_ids}
+        if requested and not self.has_global_customer_access and not requested.issubset(
+            self.customer_ids
+        ):
+            raise HTTPException(status_code=403, detail="Access is not authorized.")
+
+    def require_global_customer_access(self) -> None:
+        if not self.has_global_customer_access:
+            raise HTTPException(status_code=403, detail="Access is not authorized.")
+
+
+def get_authenticated_principal(request: Request) -> AuthenticatedPrincipal:
+    """Resolve trusted ASGI identity/scopes or reject the request."""
+    user = request.scope.get("user")
+    auth = request.scope.get("auth")
+    if user is None or not bool(getattr(user, "is_authenticated", False)):
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+
+    scopes = frozenset(
+        scope
+        for scope in getattr(auth, "scopes", ())
+        if isinstance(scope, str) and scope
+    )
+    actor_id = next(
+        (actor for scope, actor in _ROLE_ACTORS.items() if scope in scopes),
+        None,
+    )
+    if actor_id is None:
+        raise HTTPException(status_code=403, detail="Access is not authorized.")
+
+    subject = getattr(user, "username", None) or getattr(user, "display_name", None)
+    if not isinstance(subject, str) or not subject.strip():
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+
+    role = next(scope for scope, actor in _ROLE_ACTORS.items() if actor == actor_id)
+    context = SecurityContext(
+        actor_id=actor_id,
+        roles=(role,),
+        claims={
+            "subject": subject,
+            "scopes": tuple(sorted(scopes)),
+            "customer_ids": tuple(
+                sorted(
+                    match.group(1)
+                    for scope in scopes
+                    if (match := _CUSTOMER_SCOPE.fullmatch(scope))
+                    and match.group(1) != "*"
+                )
+            ),
+            "global_customer_access": "fraud:customer:*" in scopes,
+        },
+        authentication_method="asgi-authentication",
+    )
+    return AuthenticatedPrincipal(actor_id, context, scopes)

@@ -125,8 +125,14 @@ safe to repeat. The small tracked demo SQL fixture at
 $env:MODEL_PROVIDER = "fake"
 python -m pytest -q
 python -m evaluation
+python -m evaluation.fraud_quality
 python -m evaluation.benchmark --json
 ```
+
+The fraud-quality evaluation runs offline against the synthetic demo graph and
+SQLite fixtures. It checks simple device counts, targeted transaction
+retrieval, complex correlated operations, source attribution, and customer
+provenance without calling a model provider or external database.
 
 The benchmark uses one stable scenario set for each configured provider and
 reports capability/intent, selected resources, structured-output validity,
@@ -303,7 +309,32 @@ $env:MODEL_PROVIDER = "qwen3"
   --composition synthetic --provider qwen3
 ```
 
-## 6. Start the application
+## 6. Configure API authentication
+
+The application does not implement an identity provider or authentication
+middleware. Protected routes fail closed unless a trusted upstream ASGI
+authentication middleware populates `scope["user"]` with an authenticated
+principal and `scope["auth"].scopes` with verified authorization scopes.
+Running the API directly with the `uvicorn` command below exposes only the
+public health/readiness endpoints; agent, fraud, dashboard, status, and trace
+routes return 401 until this identity integration is configured.
+
+The API maps the trusted scopes `fraud:investigator` and `fraud:support` to
+the existing fraud policy actors. Each customer-specific request also requires
+`fraud:customer:C####` for every requested customer, or the deliberately
+privileged `fraud:customer:*` scope. The Orchestrator API requires the global
+customer scope because its delegated execution boundary does not yet propagate
+customer-scoped claims. Dashboard aggregates require investigator role plus
+`fraud:dashboard:read`; orchestration traces require investigator role plus
+`fraud:audit:read`. The legacy request-body `user_id` is ignored for
+authorization. Do not copy caller-provided identity values into ASGI user or
+scope fields.
+
+The browser UI does not currently implement an authentication flow. Connect it
+only through the organization's authenticated gateway or add the approved
+identity integration before exposing it beyond a trusted local environment.
+
+## 7. Start the application
 
 Credential-free API smoke run:
 

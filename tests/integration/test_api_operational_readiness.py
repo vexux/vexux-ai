@@ -1,6 +1,27 @@
 from fastapi.testclient import TestClient
 
 from api.main import app, get_agent, get_orchestrator
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.contracts.identity import SecurityContext
+
+
+def _test_principal():
+    scopes = frozenset({"fraud:investigator", "fraud:customer:*"})
+    return AuthenticatedPrincipal(
+        actor_id="investigator",
+        security_context=SecurityContext(
+            actor_id="investigator",
+            roles=("fraud:investigator",),
+            claims={
+                "subject": "readiness-test",
+                "scopes": tuple(sorted(scopes)),
+                "customer_ids": (),
+                "global_customer_access": True,
+            },
+            authentication_method="test-override",
+        ),
+        scopes=scopes,
+    )
 
 
 class StubAgent:
@@ -26,6 +47,7 @@ class StubOrchestrator:
 
 
 def test_agent_endpoint_serializes_and_redacts_response():
+    app.dependency_overrides[get_authenticated_principal] = _test_principal
     app.dependency_overrides[get_agent] = lambda: StubAgent()
     try:
         response = TestClient(app).post(
@@ -42,6 +64,7 @@ def test_agent_endpoint_serializes_and_redacts_response():
 
 
 def test_orchestrator_endpoint_preserves_controlled_failure():
+    app.dependency_overrides[get_authenticated_principal] = _test_principal
     app.dependency_overrides[get_orchestrator] = lambda: StubOrchestrator()
     try:
         response = TestClient(app).post(

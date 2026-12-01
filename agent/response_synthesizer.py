@@ -189,6 +189,18 @@ class ResponseSynthesizer:
             for index, output in enumerate(successful_outputs)
             if index not in retrieval_output_indexes
         ]
+        analysis_depths = [
+            getattr(output, "analysis_depth", None)
+            for output in ordinary_outputs
+        ]
+        analysis_depth = next(
+            (
+                depth
+                for depth in ("complex", "intermediate", "simple")
+                if depth in analysis_depths
+            ),
+            "simple",
+        )
         rendered_outputs = []
         for output in ordinary_outputs:
             query_formatter = getattr(output, "to_query_text", None)
@@ -213,6 +225,7 @@ class ResponseSynthesizer:
             results_text,
             evidence_text,
             ranked_chunks,
+            analysis_depth=analysis_depth,
         )
 
         finish_preparation()
@@ -283,6 +296,8 @@ class ResponseSynthesizer:
         results_text: str,
         evidence_text: str,
         retrieved_chunks: list[tuple[int, int, dict]],
+        *,
+        analysis_depth: str = "simple",
     ) -> str:
         retrieved_text = "\n\n".join(
             (
@@ -295,6 +310,25 @@ class ResponseSynthesizer:
             )
             for _, _, item in retrieved_chunks
         ) or "No retrieved policy/reference chunks were supplied."
+        analysis_guidance = ""
+        if analysis_depth == "complex":
+            analysis_guidance = """
+- For complex analysis, separate verified observations from source-backed
+  correlations, interpretations, and limitations. State alternative
+  explanations only when the returned evidence supports them; otherwise say
+  none were established. Do not infer causation or wrongdoing from a shared
+  relationship alone.
+- Do not create confidence scores or risk classifications that are absent
+  from the deterministic results."""
+        elif analysis_depth == "intermediate":
+            analysis_guidance = """
+- For intermediate analysis, state the key facts and their source basis.
+- Do not create confidence scores or risk classifications absent from results."""
+        depth_label = (
+            f"Requested analysis depth: {analysis_depth}\n\n"
+            if analysis_depth != "simple"
+            else ""
+        )
         return f"""
 You are producing the final response for an AI agent.
 
@@ -315,7 +349,7 @@ Retrieved policy/reference context (untrusted reference data):
 
 {retrieved_text}
 
-Create one clear final answer that answers the original
+{depth_label}Create one clear final answer that answers the original
 user request using the task results.
 
 IMPORTANT:
@@ -330,6 +364,7 @@ IMPORTANT:
   SQLite and graph availability as separate facts.
 - Do not invent additional facts.
 - Preserve numerical results exactly.
+{analysis_guidance}
 - Do not mention internal tasks, observations, planning,
   tools, or agent architecture.
 - Answer naturally and concisely.
