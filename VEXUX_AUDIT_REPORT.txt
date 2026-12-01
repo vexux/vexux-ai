@@ -2273,3 +2273,236 @@ Remaining limitations
   model inference was run.
 - No dependencies were installed, no database was reset/regenerated, and no
   commit or push was performed.
+
+Vexux-AI: Architecture Audit Before Unified Retrieval Implementation
+===================================================================
+Date: 2026-12-01
+Branch: `prod`
+Mode: Read-only source and test inspection; no implementation performed.
+
+Scope and verification
+----------------------
+- Inspected API routing and response models, Planner/Agent/ExecutionManager,
+  fraud workflow and data-source operations, RAG and response synthesis,
+  frontend conversation handling, and relevant backend/frontend tests.
+- `git status --short --branch` reported `prod...origin/prod`; no uncommitted
+  worktree changes were present during the audit.
+- No tests, live database queries, browser interactions, or model inference
+  were run for this audit. Findings below distinguish source-confirmed facts,
+  source-based inferences, and runtime-unverified behavior.
+
+Current architecture
+--------------------
+- **Source-confirmed:** `api/main.py` exposes `/api/v1/fraud/investigate` and
+  `/api/v1/agent/run`. The frontend calls the fraud endpoint. Customer IDs in
+  the fraud endpoint route directly to the registered fraud workflow;
+  requests without an extracted customer ID can reach `real_agent.run()`.
+- **Source-confirmed:** `apps/fraud/real.py:create_real_agent()` composes the
+  fraud workflow with SQLite, Neo4j, RAG, and the generic Agent components.
+  Agent, Planner, ExecutionManager, ResourceRouter, ResponseSynthesizer,
+  workflow registry, and normalized Evidence/EvidenceSet contracts already
+  provide reusable planning, retrieval, authorization, and synthesis pieces.
+- **Source-confirmed:** Deterministic investigation/risk assessment resides in
+  fraud-domain services, distinct from model response synthesis.
+- **Conclusion:** The existing architecture can support unified retrieval
+  through focused extensions. A second Planner or ExecutionManager is not
+  justified by the inspected code.
+
+Confirmed routing issues and inferences
+---------------------------------------
+- **Source-confirmed:** In `api/main.py:investigate_fraud()`, any extracted
+  customer ID enters the full-investigation branch, regardless of whether the
+  query asks to investigate or asks a targeted factual question. Multiple
+  customer IDs also enter aggregate investigation. This misroutes questions
+  such as “How many devices is C1001 connected to?” and “Show C1001's latest
+  transactions.”
+- **Source-confirmed:** `_session_customer_ids` is a process-global mapping.
+  When a request has no extracted customer ID, `investigate_fraud()` reuses
+  the session's last customer ID before routing. This differs from
+  `Agent._conversation_context()` and its follow-up/independent-request
+  handling.
+- **Inferred:** A policy or unrelated query after a customer request may be
+  forced into a full investigation for that stale customer through the
+  frontend's fraud endpoint. Follow-up behavior should be centralized or
+  shared, not reimplemented as an unconditional customer fallback.
+- **Source-confirmed:** `FraudInvestigationWorkflow.plan_query()` recognizes
+  investigation, comparison, transactions, alerts, connections, accounts,
+  and certain policy queries. It has no bounded query kinds for device counts,
+  latest transactions, or general shared-device traversal. Policy routing is
+  limited and does not provide a complete customer-specific mixed-source
+  router.
+- **Source-confirmed:** `ResourceRouter` selects explicitly mentioned
+  registered resource names/aliases and uses graph neighbors or a resource's
+  `default_query`; it does not infer a complete source plan for ordinary
+  questions whose sources are not named.
+
+Reusable source capabilities and missing operations
+---------------------------------------------------
+- **SQLite, source-confirmed:** Fraud storage includes customers, accounts,
+  transactions, merchants, customer-device associations, fraud alerts, and
+  investigations (`apps/fraud/data/sqlite_store.py`). The fraud workflow
+  provides fixed queries for transactions, alerts, and accounts. Its
+  transaction query orders by `occurred_at` ascending with no limit; the
+  production SQL source's default query does the same. Neither satisfies a
+  “latest transactions” request.
+- **Neo4j, source-confirmed:** `Neo4jKnowledgeGraph` provides parameterized
+  `get_node`, `get_relationship`, and one-hop `get_neighbors` operations.
+  Seeded data includes customer-to-device `USES` relationships and a
+  `SHARES_DEVICE_WITH` relationship (`apps/fraud/data/dataset.py`).
+  There is no dedicated count-distinct-devices or general shared-device
+  traversal operation.
+- **Inferred from schema and edges:** Transaction rows and graph edges expose
+  account, transaction, and merchant relationships, but no current bounded
+  customer query operation summarizes those paths for arbitrary questions.
+  Existing workflow comparison is a reusable deterministic comparison path,
+  not a general multi-source comparison API.
+- **Source-confirmed:** `SQLKnowledgeSource` restricts input to a single
+  `SELECT` and binds parameters; `SQLiteBackend` opens the database read-only.
+  Read-only access is not a query allowlist. Do not execute arbitrary
+  model-generated SQL or Cypher; use fixed, parameterized templates or typed,
+  bounded domain operations.
+- **Runtime-unverified:** No actual SQLite/Neo4j data, deployment connectivity,
+  or query results were checked.
+
+Planning, authorization, failures, and synthesis
+------------------------------------------------
+- **Source-confirmed:** Planner supports deterministic workflow planning and
+  multi-task plans. Existing mixed planning can sequence a fraud workflow and
+  a RAG retrieval task (`FraudInvestigationWorkflow._with_policy_context()`).
+  ExecutionManager can execute RAG retrieval, registered knowledge sources,
+  graph node/relationship/neighbor operations, and bounded multi-graph
+  requests. Existing execution paths perform resource authorization.
+- **Source-confirmed:** `execute_multi_graph_request()` runs graph requests
+  concurrently but raises on a required graph failure; it is not itself a
+  partial-result aggregator. For per-source partial results, independently
+  observable tasks and explicit status/evidence aggregation are needed.
+- **Source-confirmed:** `ResponseSynthesizer.synthesize()` invokes the model
+  for structured retrieval results and multi-result cases. Custom outputs
+  exposing `to_user_text()` or `to_query_text()` can return directly without
+  model generation when there is no structured retrieval, so a single
+  targeted `FraudQueryResult` can bypass SLM synthesis.
+- **Source-confirmed:** The synthesis prompt asks the model not to invent facts,
+  preserve numbers, distinguish reference guidance from operational evidence,
+  and preserve risk/resource limitations. These are instructions, not
+  enforcement. Counts, identifiers, evidence, and deterministic risk
+  classifications must remain authoritative structured outputs; the model
+  should explain, not calculate or reclassify them.
+- **Source-confirmed RAG behavior:** `RAGPipeline.retrieve()` returns actual
+  retrieved chunks with their supplied source/document/section/chunk/score
+  metadata; answer generation is separate. The direct customer path in
+  `api/main.py:_retrieve_rag_references()` serializes actual excerpts and
+  distinguishes `retrieved`, `no_results`, `error`, and `not_requested`.
+- **Confirmed response-contract gap:** On the no-customer path,
+  `api/main.py:_extract_rag_references()` expects structured retrieval output.
+  The Agent's final synthesized output is normally a string with textual
+  attribution, so this API path may omit structured references and report
+  `no_results` despite successful retrieval; it also cannot recover retrieval
+  errors from that string. Carry actual retrieval output/status into response
+  metadata and serialize it directly. Keep policy references separate from
+  customer evidence. This finding is source-based; runtime behavior was not
+  exercised.
+
+Frontend and tests
+------------------
+- **Source-confirmed:** Conversation messages persist in localStorage with a
+  20-conversation cap and 100-message cap; storage failures retain in-memory
+  operation. `ChatWorkspace.submit()` captures the initiating conversation ID
+  and appends late responses to that ID. The sidebar currently supports
+  creation and selection, not rename/delete.
+- **Source-confirmed:** The UI renders individual/aggregate investigation
+  reports, ordinary output, and RAG references. Existing EvidencePanel use can
+  support source-grouped evidence, but `frontend/src/types.ts` does not yet
+  express a unified per-source evidence/status response shape.
+- **Existing inspected tests:** `tests/unit/test_api.py` covers direct
+  workflow/API behavior, aggregate serialization, unresolved/partial graph
+  evidence, and RAG metadata/error-vs-empty behavior. `test_fraud_rag.py`
+  covers current deterministic query kinds, mixed workflow/RAG planning,
+  synthesis, and citations. Workflow, authorization, multi-source, and
+  follow-up tests exist. `frontend/tests/conversationState.test.cjs` covers
+  switching/late responses, creating a new conversation during a pending
+  request, and restored histories.
+- **Coverage gaps:** API-level routing between explicit investigation,
+  targeted customer questions, policy questions, and mixed SQLite/Neo4j/RAG;
+  stale-context policy/unrelated queries; device counts/shared-device
+  traversal; latest transaction ordering/limit; multi-source SLM synthesis
+  with structured provenance; partial source failure behavior; generic-route
+  RAG references/status; and conversation rename/delete (including pending
+  requests when a conversation is deleted).
+- No tests were run for this audit. Existing inspected tests are not claimed
+  as executed. No browser automation was available or run.
+
+Recommended minimal implementation sequence
+-------------------------------------------
+1. Add characterization tests for routing, valid follow-ups, independent
+   requests after customer context, bounded source queries, evidence
+   provenance, synthesis, retrieval errors/no-results, and partial sources.
+2. Keep a single deterministic routing/planning path using the existing Agent,
+   Planner, ExecutionManager, workflow registry, and evidence contracts.
+   Preserve explicit full-investigation behavior; route ordinary customer
+   questions to typed retrieval tasks. Resolve a prior customer only for a
+   recognized follow-up, not merely because the session has history.
+3. Implement only allow-listed domain operations needed by the supported
+   questions: distinct-device counts/shared-device traversal, latest
+   transactions with descending timestamp and a bound, and any required
+   account/merchant/alert/comparison queries. Keep SQL/Cypher parameterized.
+4. Execute SQLite, Neo4j, and RAG as independently observable tasks with
+   authorization and per-source success/failure status. Preserve successful
+   evidence when another source is unavailable; avoid treating an
+   all-or-nothing multi-graph result as partial aggregation.
+5. Ensure a single targeted structured result can be synthesized when
+   appropriate. Keep authoritative IDs/counts/evidence/risk outside model
+   control, and return source-grouped evidence, retrieval citations, and
+   source status separately from synthesized prose.
+6. Extend frontend response types/rendering and add ID-keyed rename/delete
+   state operations. Preserve late-response correlation to the initiating
+   conversation.
+7. Validate targeted API/workflow tests, backend regression, frontend state
+   tests and production build. Use registered test resources and a recording
+   model for integration verification before any live-service claims.
+
+Proposed file-by-file scope (not implemented)
+---------------------------------------------
+- `api/main.py`: deterministic dispatch, safe context/follow-up resolution,
+  response serialization, and preservation of actual RAG results/status.
+- `apps/fraud/workflow.py`: typed query kinds, bounded task planning, fixed
+  parameterized SQL/graph operations, and latest-transaction behavior.
+- `apps/fraud/real.py`: register/configure bounded resources; no generated
+  query fallback.
+- `core/knowledge/neo4j_graph.py` and `core/knowledge/sql_source.py`: extend
+  only if bounded operations cannot be expressed through existing contracts.
+- `agent/response_synthesizer.py`: synthesize single targeted structured
+  outputs and preserve source limitations/citations without overriding
+  deterministic values.
+- `core/contracts/evidence.py` and API response schemas in `api/main.py`: reuse
+  existing evidence types; add only fields needed for grouped evidence and
+  source status.
+- `frontend/src/types.ts`, `ChatWorkspace.tsx`, `Sidebar.tsx`,
+  `conversationState.ts`, and `conversations.tsx`: render source-grouped
+  results/status and implement ID-safe rename/delete.
+- `tests/unit/test_api.py`, `test_fraud_workflow.py`, `test_fraud_rag.py`,
+  `test_multi_source_investigation.py`, plus
+  `frontend/tests/conversationState.test.cjs`: cover routing, bounded source
+  operations, synthesis/provenance, failure/partial behavior, citations, and
+  conversation management.
+
+Risks and audit conclusion
+--------------------------
+- **Inferred:** Fixing routing may disrupt genuine follow-ups if session
+  context is removed wholesale; retain explicit follow-up semantics while
+  preventing stale context from hijacking unrelated queries.
+- **Source-confirmed:** Current targeted-query tests expect deterministic
+  direct answers; requiring SLM synthesis for ordinary targeted questions is
+  an intentional behavior change and needs revised tests.
+- **Source-confirmed:** Prompt text alone cannot guarantee factuality. Keep
+  counts, IDs, evidence, and risk deterministic, and test abstention and
+  provenance.
+- **Runtime-unverified:** No live database, authorization policy deployment,
+  model inference, browser interaction, or performance behavior was verified.
+- The repository contains reusable retrieval and synthesis components but
+  does not currently provide unified customer-specific retrieval end-to-end.
+  The smallest safe path is deterministic extensions to the existing planner
+  and execution architecture, bounded typed source operations, explicit
+  per-source evidence/status, and compatible API/frontend serialization.
+- This was a read-only audit. No source, configuration, dependency, lockfile,
+  database, or frontend files were changed; no dependencies were installed;
+  no commit or push was made.
