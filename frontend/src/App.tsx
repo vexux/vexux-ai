@@ -8,6 +8,14 @@ import SystemStatusPage from './components/SystemStatus'
 function AppShell() {
   const navigate = useNavigate()
   const conversations = useConversations()
+  const deleteConversation = (id: string) => {
+    const conversation = conversations.conversations.find((item) => item.id === id)
+    if (!conversation || !window.confirm(`Delete "${conversation.title}"? This cannot be undone.`)) return
+    const deletingActive = conversations.activeId === id
+    conversations.deleteConversation(id)
+    if (deletingActive) navigate('/investigator')
+  }
+
   return (
     <div className="flex h-screen bg-slate-50">
       <Sidebar
@@ -15,6 +23,8 @@ function AppShell() {
         activeId={conversations.activeId}
         onSelectConversation={(id) => { conversations.selectConversation(id); navigate('/investigator') }}
         onNewConversation={() => { conversations.createConversation(); navigate('/investigator') }}
+        onRenameConversation={conversations.renameConversation}
+        onDeleteConversation={deleteConversation}
       />
       <div className="min-w-0 flex-1">
         <Routes>

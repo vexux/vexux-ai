@@ -3193,3 +3193,53 @@ Remaining limitations and verification boundaries
   and a pytest collection warning; these were not part of this routing change.
 - No dependencies were installed, no database was reset or regenerated, and
   no commit or push was performed.
+
+Vexux-AI: Conversation Rename and Delete — Implementation and Validation
+========================================================================
+Date: 2026-12-01
+Branch: `prod`
+Mode: Frontend feature implementation; no backend changes.
+
+Implementation summary
+----------------------
+- Added pure `renameConversation` and `deleteConversation` state operations
+  in `frontend/src/conversationState.ts`.
+- Renaming trims and collapses whitespace, rejects empty titles without
+  changing state, and updates `updatedAt`. A persisted `titleManuallySet`
+  flag keeps subsequent first messages from replacing an explicitly chosen
+  title. Restored legacy records default this new flag to `false`, retaining
+  their prior automatic first-message title behavior.
+- Deletion removes the selected ID. Deleting an inactive conversation leaves
+  the active ID unchanged; deleting the active conversation selects the first
+  remaining conversation; deleting the last creates a fresh empty
+  conversation.
+- Updated `frontend/src/conversations.tsx` to manage conversations and active
+  ID as one snapshot and expose rename/delete operations through the existing
+  provider. Persistence continues using the same localStorage key and
+  conversation/message limits.
+- Updated `frontend/src/components/Sidebar.tsx` with keyboard-accessible
+  per-conversation action controls, inline title editing, Enter-to-save,
+  Escape-to-cancel, empty-title feedback, and a delete action.
+  `frontend/src/App.tsx` asks for confirmation before deletion and navigates
+  to the investigator when deleting the active conversation.
+- Async responses continue to append by the request's captured conversation
+  ID. Appending to an ID removed from state is a no-op, so a deleted
+  conversation cannot be recreated and the response cannot be redirected to
+  the current active conversation.
+- Added state tests in `frontend/tests/conversationState.test.cjs` for title
+  normalization, invalid titles, manual-title persistence, legacy restore,
+  active/inactive/final deletion, removed-ID late responses, and isolation
+  when switching conversations with pending responses.
+
+Validation actually performed
+-----------------------------
+- `cd frontend; node --test tests\conversationState.test.cjs`
+  Result: **12 passed, 0 failed**.
+- `cd frontend; npm run build`
+  Result: TypeScript project build passed and Vite production build
+  completed successfully.
+- `git diff --check`: passed.
+- No browser automation or manual UI interaction was performed; the sidebar
+  behavior was type-checked and state behavior was unit-tested, but runtime
+  interaction remains unverified.
+- No dependencies were installed, no commit or push was made.

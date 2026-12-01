@@ -2,10 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import {
   appendConversationMessage,
   createConversation as newConversation,
+  deleteConversation as removeConversation,
   MAX_CONVERSATIONS,
+  renameConversation as updateConversationTitle,
   restoreConversationState,
   type Conversation,
   type ConversationMessage,
+  type ConversationSnapshot,
 } from './conversationState'
 export type { Conversation, ConversationMessage } from './conversationState'
 
@@ -15,6 +18,8 @@ interface ConversationState {
   activeConversation: Conversation
   createConversation: () => string
   selectConversation: (id: string) => void
+  renameConversation: (id: string, title: string) => void
+  deleteConversation: (id: string) => void
   appendMessage: (id: string, message: ConversationMessage) => void
 }
 
@@ -29,8 +34,8 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
       return restoreConversationState(null)
     }
   }, [])
-  const [conversations, setConversations] = useState<Conversation[]>(restored.conversations)
-  const [activeId, setActiveId] = useState(restored.activeId)
+  const [snapshot, setSnapshot] = useState<ConversationSnapshot>(restored)
+  const { conversations, activeId } = snapshot
 
   useEffect(() => {
     try {
@@ -42,21 +47,48 @@ export function ConversationProvider({ children }: { children: ReactNode }) {
 
   const createConversation = useCallback(() => {
     const conversation = newConversation()
-    setConversations((current) => [conversation, ...current].slice(0, MAX_CONVERSATIONS))
-    setActiveId(conversation.id)
+    setSnapshot((current) => ({
+      conversations: [conversation, ...current.conversations].slice(0, MAX_CONVERSATIONS),
+      activeId: conversation.id,
+    }))
     return conversation.id
   }, [])
 
   const selectConversation = useCallback((id: string) => {
-    setActiveId((current) => current === id ? current : id)
+    setSnapshot((current) => current.conversations.some((item) => item.id === id)
+      ? { ...current, activeId: id }
+      : current)
+  }, [])
+
+  const renameConversation = useCallback((id: string, title: string) => {
+    setSnapshot((current) => ({
+      ...current,
+      conversations: updateConversationTitle(current.conversations, id, title),
+    }))
+  }, [])
+
+  const deleteConversation = useCallback((id: string) => {
+    setSnapshot((current) => removeConversation(current.conversations, current.activeId, id))
   }, [])
 
   const appendMessage = useCallback((id: string, message: ConversationMessage) => {
-    setConversations((current) => appendConversationMessage(current, id, message))
+    setSnapshot((current) => ({
+      ...current,
+      conversations: appendConversationMessage(current.conversations, id, message),
+    }))
   }, [])
 
   const activeConversation = conversations.find((conversation) => conversation.id === activeId) ?? conversations[0]
-  const value = useMemo(() => ({ conversations, activeId, activeConversation, createConversation, selectConversation, appendMessage }), [conversations, activeId, activeConversation, createConversation, selectConversation, appendMessage])
+  const value = useMemo(() => ({
+    conversations,
+    activeId,
+    activeConversation,
+    createConversation,
+    selectConversation,
+    renameConversation,
+    deleteConversation,
+    appendMessage,
+  }), [conversations, activeId, activeConversation, createConversation, selectConversation, renameConversation, deleteConversation, appendMessage])
   return <ConversationContext.Provider value={value}>{children}</ConversationContext.Provider>
 }
 

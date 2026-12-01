@@ -10,6 +10,7 @@ export interface ConversationMessage {
 export interface Conversation {
   id: string
   title: string
+  titleManuallySet: boolean
   createdAt: string
   updatedAt: string
   messages: ConversationMessage[]
@@ -36,9 +37,49 @@ export function createConversation(
   return {
     id: createId(),
     title,
+    titleManuallySet: false,
     createdAt: timestamp,
     updatedAt: timestamp,
     messages: [],
+  }
+}
+
+export function renameConversation(
+  conversations: Conversation[],
+  conversationId: string,
+  title: string,
+  timestamp = new Date().toISOString(),
+): Conversation[] {
+  const trimmedTitle = title.replace(/\s+/g, ' ').trim()
+  if (!trimmedTitle) return conversations
+
+  return conversations.map((conversation) =>
+    conversation.id === conversationId
+      ? { ...conversation, title: trimmedTitle, titleManuallySet: true, updatedAt: timestamp }
+      : conversation,
+  )
+}
+
+export function deleteConversation(
+  conversations: Conversation[],
+  activeId: string,
+  conversationId: string,
+  createId: () => string = () => crypto.randomUUID(),
+  timestamp = new Date().toISOString(),
+): ConversationSnapshot {
+  if (!conversations.some((conversation) => conversation.id === conversationId)) {
+    return { conversations, activeId }
+  }
+
+  const remaining = conversations.filter((conversation) => conversation.id !== conversationId)
+  if (remaining.length === 0) {
+    const replacement = createConversation('New investigation', createId, timestamp)
+    return { conversations: [replacement], activeId: replacement.id }
+  }
+
+  return {
+    conversations: remaining,
+    activeId: activeId === conversationId ? remaining[0].id : activeId,
   }
 }
 
@@ -52,7 +93,7 @@ export function appendConversationMessage(
     if (conversation.messages.some((item) => item.id === message.id)) return conversation
     const messages = [...conversation.messages, message].slice(-MAX_MESSAGES)
     const firstUser = messages.find((item) => item.role === 'user' && item.text)
-    const title = conversation.messages.length === 0 && firstUser?.text
+    const title = !conversation.titleManuallySet && conversation.messages.length === 0 && firstUser?.text
       ? safeTitle(firstUser.text)
       : conversation.title
     return {
@@ -82,7 +123,13 @@ export function restoreConversationState(
     if (serialized) {
       const parsed = JSON.parse(serialized) as { conversations?: unknown[]; activeId?: string }
       const conversations = Array.isArray(parsed.conversations)
-        ? parsed.conversations.filter(isConversation).slice(0, MAX_CONVERSATIONS)
+        ? parsed.conversations
+          .filter(isConversation)
+          .slice(0, MAX_CONVERSATIONS)
+          .map((conversation) => ({
+            ...conversation,
+            titleManuallySet: conversation.titleManuallySet === true,
+          }))
         : []
       if (conversations.length > 0) {
         const activeId = conversations.some((item) => item.id === parsed.activeId)
