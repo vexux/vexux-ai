@@ -3773,3 +3773,50 @@ Remaining limitations
   rather than migrated to Admin or Support.
 - Support’s policy-answer quality and real model availability require a
   permitted local runtime and a successful end-to-end inference check.
+
+Vexux Authentication Acceptance Correction
+==========================================
+Date: 2026-12-02
+
+Login page change
+-----------------
+- `frontend/src/components/LoginPage.tsx` now contains only the Vexux AI
+  identity, username field, password field, Sign in button, and authentication
+  error feedback. Removed the demo-account panel, Admin/Support shortcuts,
+  local/demo explanations, identity descriptions, configuration request and
+  state, shortcut selection state, and related handlers/imports.
+- Login continues through the existing `useAuth().login` flow. Backend
+  session, CSRF, origin, role, and authorization behavior was not changed.
+  When authentication is unavailable or disabled, the normal backend error
+  is displayed instead of adding a frontend bypass.
+
+Validation
+----------
+- Frontend production build, including TypeScript checks: **passed**.
+- Focused authentication and conversation ownership tests:
+  **25 passed, 4 existing UTC deprecation warnings**.
+- Browser login page rendered with only the requested logo/name, username,
+  password, and Sign in controls. Admin and Support both logged in
+  successfully.
+- Support visited System Status; the page remained available and the
+  authenticated Support identity and Sign out control remained present.
+- Support submitted a general shared-device policy query. The UI returned a
+  substantive answer with three `shared_device_guidelines` evidence chunks.
+- Support submitted `Investigate customer C1001`; the API returned HTTP 403
+  with `Access is not authorized.` The answer displayed no retrieved evidence
+  or investigation results.
+- Conversation isolation was observed in the browser: after Support had a
+  policy conversation and denial message, logging in as Admin showed only
+  Admin's separate `New investigation` history. Automated ownership tests
+  also verify both directions and deny cross-owner reads and mutations.
+- After verification, the test-generated messages were cleared by deleting
+  each account's test conversation; the existing behavior created a fresh,
+  empty conversation for each account. Both browser sessions were logged out.
+- System Status identified the configured provider as `llama_cpp`; the local
+  `Qwen3-1.7B-Q4_K_M.gguf` file (1,282,439,264 bytes) and llama.cpp executables
+  were present. General policy/RAG requests completed successfully in the
+  browser for both Support and Admin, with generated answers and retrieved
+  evidence. This verifies end-to-end local-provider requests for these two
+  roles; it does not certify performance or broader inference reliability.
+- `git diff --check`: **passed**. No CSRF origin was added or changed. No
+  dependencies were installed; no commit or push was made.
