@@ -2506,3 +2506,624 @@ Risks and audit conclusion
 - This was a read-only audit. No source, configuration, dependency, lockfile,
   database, or frontend files were changed; no dependencies were installed;
   no commit or push was made.
+
+Vexux-AI: Intent-Aware Query Routing and Evidence Synthesis Audit
+================================================================
+Date: 2026-12-01
+Branch: `prod`
+Audit mode: Read-only architecture inspection and implementation design.
+
+A. Executive summary
+--------------------
+The repository already has an Agent, Planner, ExecutionManager, fraud
+workflow, SQL/graph/RAG capabilities, authorization, evidence contracts, and
+response synthesis. These components provide a viable foundation; a new agent
+framework or second orchestration layer is not needed.
+
+The central defect is at the boundary between the fraud API and that existing
+architecture. `api/main.py:investigate_fraud()` routes every request containing
+a supported customer ID directly to full investigation, passing
+`query_kind="investigation"` rather than letting the workflow's
+`plan_query()` select targeted operations. That prevents the API-facing
+customer query path from using the workflow's targeted query kinds or the
+Agent's normal source planning and response synthesis.
+
+There are related confirmed gaps:
+
+- The API reuses the last customer ID from a module-level session map even
+  when the new query contains no ID, which can turn an independent policy or
+  general request into an investigation for stale context.
+- The generic resource router can supply `default_node_id` when a graph alias
+  is mentioned without an ID. The real fraud composition sets that default to
+  `C1001`; this violates the requirement to never silently select that
+  customer.
+- The workflow supports a comparison query kind, but the direct fraud API
+  always passes `"investigation"`, so a comparison posted to this endpoint
+  does not take the workflow's comparison branch.
+- The workflow's transaction query is ascending and unbounded, not “latest”.
+- The response synthesizer can bypass model generation for a single custom
+  result formatter. The fraud API's generic route also reconstructs RAG
+  references from the final output string, losing exact retrieved chunks and
+  retrieval status.
+
+**Evidence labels used below:** “Source-confirmed” means directly visible in
+the inspected code/tests; “Inferred” means a consequence of those facts that
+was not executed; “Recommendation” is a proposed design; “Runtime-unverified”
+means no live service/model/browser validation was performed.
+
+B. Existing architecture map
+----------------------------
+
+Current direct fraud API path (source-confirmed):
+
+```mermaid
+flowchart TD
+    U[Frontend query] --> API[POST /api/v1/fraud/investigate]
+    API --> ID[Extract supported and unsupported IDs]
+    ID --> CTX{No current customer ID?}
+    CTX -->|Yes, prior session customer exists| STALE[Reuse prior customer ID]
+    CTX -->|No| ROUTE{IDs present?}
+    STALE --> ROUTE
+    ROUTE -->|One customer| FULL1[Workflow.execute query_kind=investigation]
+    ROUTE -->|Multiple customers| FULLN[Workflow.execute once with all IDs]
+    FULL1 --> EVID[Deterministic SQLite and Neo4j investigation]
+    FULLN --> EVID
+    EVID --> RAG1[Separate API RAG retrieval when query matches keywords]
+    RAG1 --> SERIAL[Investigation response/report serialization]
+    ROUTE -->|No IDs, investigation-like query| ERR[Missing customer response]
+    ROUTE -->|No IDs, otherwise| AGENT[real_agent.run]
+    AGENT --> PLAN[Agent follow-up context and routing]
+    PLAN --> EXEC[Planner and ExecutionManager]
+    EXEC --> SYN[ResponseSynthesizer]
+    SYN --> STRING[Final output text]
+    STRING --> EXTRACT[API attempts to extract RAG references from output]
+```
+
+In the diagram, the one/multiple customer paths are API-selected: the call
+uses `query_kind="investigation"` and does not ask
+`FraudInvestigationWorkflow.plan_query()` to classify the natural-language
+query. The generic Agent path is available only after the direct API has not
+selected a customer or session customer.
+
+Proposed minimal path (recommendation; not implemented):
+
+```mermaid
+flowchart TD
+    U[Frontend query and conversation ID] --> API[Existing fraud API]
+    API --> CTX[Resolve explicit ID or verified follow-up context]
+    CTX --> CLS[One deterministic fraud intent classifier]
+    CLS -->|full_investigation| WF[Existing fraud investigation workflow]
+    CLS -->|transactions, alerts, accounts| SQL[Typed bounded SQLite tasks]
+    CLS -->|connections, device_count| GRAPH[Typed bounded Neo4j tasks]
+    CLS -->|policy_retrieval| RAG[Existing RAG retrieval]
+    CLS -->|combined| MIX[Operational task plus RAG task]
+    CLS -->|clarification_required| ASK[Ask for missing identifier/clarification]
+    CLS -->|unsupported_query| ABSTAIN[Controlled unsupported response]
+    WF --> OBS[Existing Agent observations and evidence]
+    SQL --> OBS
+    GRAPH --> OBS
+    RAG --> OBS
+    MIX --> OBS
+    OBS --> AUTH[Existing authorization and source status]
+    AUTH --> SYN[Existing ResponseSynthesizer]
+    SYN --> CONTRACT[Additive response envelope plus legacy fields]
+    CONTRACT --> UI[Existing chat and evidence presentation]
+```
+
+Recommended ordering is classification before source selection. Source
+selection must be deterministic and intent-scoped; the model may explain
+returned facts but must not choose arbitrary SQL/Cypher or invent evidence.
+
+C. Reusable components
+----------------------
+
+| Existing component | Actual responsibility and use | Reuse guidance and limitation |
+|---|---|---|
+| `api/main.py:investigate_fraud()` | Direct fraud HTTP routing; executes registered workflow for customer IDs; generic Agent otherwise. | Keep endpoint and legacy response fields. Replace unconditional customer-ID-to-full-investigation dispatch with deterministic intent dispatch. |
+| `apps/fraud/identifiers.py:extract_customer_ids()` and `extract_unsupported_identifiers()` | Recognizes supported `C####` customer IDs, other ID-like tokens, and deduplicates. | Reuse, but explicitly reconcile conflicting explicit/query IDs and unsupported entities; ID extraction is not intent classification. |
+| `FraudInvestigationWorkflow.execute()` | Executes investigation, comparison, or a targeted query based on the `query_kind` supplied in workflow input. | Keep authoritative investigation and comparison logic. It does not infer intent by itself; direct API currently forces the investigation kind. |
+| `FraudInvestigationWorkflow.plan_query()` | Deterministically recognizes currently supported workflow query patterns and creates tasks/plans. | Extend this existing planner entrypoint with targeted operation kinds and clarification/unsupported outcomes; avoid a duplicate planner. |
+| `FraudInvestigationWorkflow._run_resource_query()` | Executes current SQL transactions/alerts/accounts or graph connections query. | Reuse and correct targeted transaction ordering/limit; add bounded typed operations for device count/shared-device queries. |
+| `Planner.plan_registered_workflow()` and `_deterministic_plan()` | Queries registered workflows first; then deterministic generic planning. | Keep domain classification in fraud workflow; Agent already invokes registered workflow planning before ResourceRouter and the generic Planner. |
+| `Agent._conversation_context()` and `core/context/follow_up.py:interpret_follow_up()` | Keeps history for explicit reference-style follow-ups and drops it for some recognized independent requests. | Reuse for the API route, or factor the same decision into a shared helper. Its follow-up patterns are deliberately limited and do not authorize a stale customer by themselves. |
+| `ResourceRouter.route()` | Selects registered resources from explicit names/aliases and builds graph neighbor / source default-query requests. | Reuse only after intent and identifiers are validated. Current substring alias selection is not sufficient semantic classification, and graph routing may use a configured default node. |
+| `KnowledgeDecision.create_request()` | Normalizes a retrieval request and validates explicit source availability. | Reuse for capability selection after intent classification. It is not a fraud intent classifier; when no source is explicit it can prefer RAG if RAG is available. |
+| `ExecutionManager.execute()` | Executes typed retrieval/workflow/tool tasks and authorizes graph/source access in its respective paths. | Reuse for independent SQL, Neo4j, and RAG tasks. Make source failures observable by task and aggregate successful results without hiding required-source failures. |
+| `Neo4jKnowledgeGraph.get_neighbors()` | Parameterized one-hop graph traversal in incoming/outgoing/both directions. | Reuse for bounded connection reads; add a typed distinct-device operation or safely compose a second hop for shared-device customers. |
+| `SQLKnowledgeSource.retrieve()` / `SQLiteBackend.execute()` | Executes one parameterized, read-only `SELECT` against configured SQLite. | Reuse with application-authored fixed query templates and bound customer IDs. Read-only SQL is not a restriction to approved tables/queries. |
+| `RAGKnowledgeSource.retrieve()` / `RAGPipeline.retrieve()` | Retrieves actual corpus chunks and metadata; separate from RAG generation. | Reuse for policy-only and mixed requests. Preserve those exact chunks through the response path and keep them classified as reference material. |
+| `ResponseSynthesizer.synthesize()` | Ranks RAG chunks, formats observations/evidence, prompts the ModelGateway, and adds source attribution. | Reuse for explanation/synthesis. Adjust the single-custom-result early return so targeted structured results can be synthesized where intended. |
+| `Evidence`, `EvidenceSet` | Source/content/type/metadata evidence contract with bounded items and redaction. | Reuse; avoid inventing a parallel evidence type. If necessary add typed source status/intent metadata without conflating RAG references with operational evidence. |
+| `WorkflowRegistry` / `KnowledgeSourceRegistry` / `KnowledgeGraphRegistry` | Registers and resolves available workflows and data sources/graphs. | Reuse as composition-root dependencies. Selection must fail explicitly when an expected resource is missing. |
+| `ChatWorkspace.submit()` and conversation state | Captures initiating conversation ID and appends late responses by that ID; localStorage-backed histories. | Preserve request correlation. Extend rendering/types only for new additive response fields. |
+
+D. Findings and defects
+-----------------------
+
+1. **High — Customer queries bypass intent-aware workflow planning.**
+   - Location: `api/main.py:investigate_fraud()` (around line 495), and
+     `FraudInvestigationWorkflow.plan_query()` (around line 376).
+   - Current behavior (**source-confirmed**): For one customer ID the API calls
+     `workflow.execute()` with `query_kind="investigation"`; for multiple IDs
+     it sends the full list with that same kind. The workflow's targeted
+     query kinds are selected only when its `plan_query()` is called by the
+     Agent/Planner.
+   - Expected: “Investigate C1001” uses full investigation; transactions,
+     alerts, accounts, connections, and device count use bounded targeted
+     operations.
+   - Impact: High-cost, irrelevant full investigations can answer a question
+     from the wrong sources and bypass intended targeted response behavior.
+   - Correction: Have the existing API/workflow planning path classify the
+     request before choosing a workflow kind. Preserve the existing direct
+     investigation response shape.
+
+2. **High — Stale session ID can select a customer for an independent query.**
+   - Location: `api/main.py:_session_customer_ids` (around line 157) and
+     `investigate_fraud()` (around line 515); compare
+     `Agent._conversation_context()` (around line 83).
+   - Current behavior (**source-confirmed**): Missing IDs are replaced with a
+     remembered customer ID keyed by session ID before intent routing.
+   - Expected: Use prior customer context only for an explicitly recognized
+     follow-up; independent policy/generic requests must not inherit it.
+   - Impact (**inferred**): A request like “What is the shared-device policy?”
+     after a customer request may invoke full investigation against the prior
+     customer instead of policy retrieval.
+   - Correction: Reuse the Agent's explicit follow-up interpretation or a
+     shared follow-up resolver. Do not treat presence of session history as
+     sufficient evidence that the new query concerns the previous customer.
+
+3. **High — Generic resource routing can silently default to C1001.**
+   - Location: `core/knowledge/resource_router.py:route()` (around line 95)
+     and `apps/fraud/real.py:create_real_agent()` (around line 124).
+   - Current behavior (**source-confirmed**): Graph route uses an extracted ID
+     or `resource.default_node_id`; real composition sets this property to
+     `"C1001"` for registered graphs.
+   - Expected: A customer-specific graph request without an identifier must
+     request clarification or return a controlled missing-ID response.
+   - Impact: High; a graph alias query without a customer may expose facts
+     about the seeded default customer.
+   - Correction: Remove/ignore this default in user-query routing; require
+     validated explicit or follow-up-resolved node IDs before graph access.
+     Retain any fixture defaults only where they are clearly non-user-facing.
+
+4. **Medium — Comparison intent is lost on the direct fraud endpoint.**
+   - Location: `api/main.py:investigate_fraud()` (around line 495) and
+     `FraudInvestigationWorkflow.execute()` (around line 210).
+   - Current behavior (**source-confirmed**): Workflow supports
+     `query_kind="comparison"`, but direct API requests with two IDs send
+     `"investigation"`. The Agent planner can select comparison through
+     `FraudInvestigationWorkflow.plan_query()`.
+   - Expected: “Compare C1001 and C1002” uses the existing comparison path;
+     merely mentioning two customers without comparison intent must not
+     silently imply comparison.
+   - Correction: Route explicit comparison intent to the existing comparison
+     branch and preserve the API's aggregate investigation response for
+     multi-customer investigation requests.
+
+5. **Medium — Latest transactions are neither latest nor bounded.**
+   - Location: `FraudInvestigationWorkflow._run_resource_query()` (around
+     line 326) and `apps/fraud/real.py:create_real_agent()` (around line 53).
+   - Current behavior (**source-confirmed**): Targeted transaction SQL orders
+     by `occurred_at` ascending and has no limit; the production default SQL
+     follows the same ordering.
+   - Expected: Descending chronological order and an explicit, documented
+     maximum result count for “latest transactions.”
+   - Correction: Use an application-authored, parameterized query with
+     `ORDER BY occurred_at DESC` and a fixed/validated limit; report that the
+     list is bounded.
+
+6. **Medium — Device count has no authoritative graph operation.**
+   - Location: `core/knowledge/neo4j_graph.py:get_neighbors()` (around line
+     196), `apps/fraud/data/dataset.py` (device edges around line 281), and
+     `FraudInvestigationWorkflow.plan_query()` (around line 376).
+   - Current behavior (**source-confirmed**): One-hop neighbors can retrieve
+     immediate relationships, but no dedicated distinct-device count or
+     device-count intent is implemented.
+   - Expected: A deterministic count over distinct Device nodes connected to
+     a validated customer, with supporting graph evidence.
+   - Correction: Add a typed, parameterized count operation or a bounded
+     deterministic calculation over complete bounded neighbor results.
+     Define whether only direct `USES` edges count; do not ask the SLM to
+     calculate the authoritative count.
+
+7. **Medium — Graph traversal and normalized evidence need explicit size
+   semantics.**
+   - Location: `core/knowledge/neo4j_graph.py:get_neighbors()` (around line
+     196) and `core/contracts/evidence.py:EvidenceSet` (around lines 15-24).
+   - Current behavior (**source-confirmed**): `get_neighbors()` returns all
+     matching one-hop rows and its query has no explicit result limit.
+     `EvidenceSet` defaults to at most 10 items and 4000 content characters
+     per item; additional items are ignored and longer content is truncated.
+   - Expected: Any query used for a deterministic count must define whether
+     it calculates over the complete set or a bounded result, and evidence
+     must disclose bounds/truncation rather than imply completeness.
+   - Correction: Prefer source-side count queries for large/unbounded sets;
+     otherwise use explicit paging/limits and attach completeness/limit
+     metadata. Do not compute authoritative counts from a silently truncated
+     EvidenceSet.
+
+8. **Medium — Single custom result may bypass SLM synthesis.**
+   - Location: `agent/response_synthesizer.py:ResponseSynthesizer.synthesize()`
+     (around line 63).
+   - Current behavior (**source-confirmed**): `to_user_text()` /
+     `to_query_text()` custom outputs can be returned directly, including
+     single-result paths, before model generation.
+   - Expected: For ordinary targeted questions that call for explanation,
+     synthesize the deterministic retrieved records while preserving their
+     authoritative values; explicitly exempt responses that must remain
+     deterministic (such as risk calculations) where appropriate.
+   - Correction: Make synthesis policy explicit by response/intent type, not
+     merely by whether an output has a formatter. Always preserve structured
+     evidence separately from generated text.
+
+9. **Medium — Generic API loses actual RAG retrieval contract.**
+   - Location: `api/main.py:_extract_rag_references()` (around line 477),
+     `investigate_fraud()` generic path (around line 760), and
+     `RAGPipeline.retrieve()` (around line 163).
+   - Current behavior (**source-confirmed**): Direct customer requests call
+     `_retrieve_rag_references()` and serialize retrieved excerpts and
+     metadata. The generic path inspects the final Agent output; synthesis
+     commonly returns a string, so chunk objects and retrieval status are no
+     longer available there.
+   - Expected: UI citations should refer to the same chunks supplied to the
+     synthesizer; error, no-result, and retrieved states must remain distinct.
+   - Correction: Carry retrieval outputs and retrieval status through
+     observation/response metadata to API serialization. Never reconstruct
+     missing citations or scores from generated prose.
+
+10. **Low — Query intent and execution path are not a response-level contract.**
+   - Location: `api/main.py:FraudInvestigationResponse` (around line 80) and
+     `frontend/src/types.ts:FraudResponse` (around line 103).
+   - Current behavior (**source-confirmed**): Existing fields distinguish
+     investigation, aggregate investigation, generic output, RAG references,
+     trace, error, and metadata, but do not define a stable intent/source
+     result envelope for targeted retrieval.
+   - Expected: Callers can distinguish intent, execution path, grouped
+     evidence, deterministic calculations, limitations/source status, and
+     final explanation.
+   - Correction: Add optional response fields while retaining existing
+     investigation and aggregate fields. A new endpoint/version is not
+     necessary unless consumer compatibility cannot be maintained.
+
+11. **Low — Alias-based routing can select multiple resources by substring.**
+    - Location: `core/knowledge/resource_router.py:select()` and `route()`
+      (around lines 44 and 95).
+    - Current behavior (**source-confirmed**): Resource selection checks
+      registered names and aliases as substrings in the query, then builds
+      generic neighbor/default-query requests.
+    - Expected: Source choice follows validated query intent and typed
+      operation requirements, not incidental mention of a resource alias.
+    - Correction: Keep ResourceRouter for explicit resource requests and
+      authorization, but prioritize fraud intent planning for domain questions.
+
+E. Intent-to-source matrix and classification contract
+-------------------------------------------------------
+
+The intent names below are proposed contract values, not current implemented
+types. Recommended classifier order: validate/extract identifiers; recognize
+explicit intent phrases; recognize supported targeted operations; recognize
+policy-only or combined intent; otherwise require clarification or return
+controlled unsupported status. Do not let source aliases override an explicit
+fraud intent.
+
+| Intent | Example | Required entities | Expected path / sources | LLM needed? | Deterministic work | Response type |
+|---|---|---|---|---|---|---|
+| `full_investigation` | “Investigate C1001” | One or more supported customer IDs | Existing fraud investigation workflow; SQLite + required Neo4j | Optional explanatory synthesis only | Existing rules/findings/risk remain authoritative | Existing `investigation` or `aggregate_investigation`, plus optional additive envelope |
+| `transactions` | “Show C1001's latest transactions” | One supported customer ID | Bounded SQL task against transactions | Optional prose synthesis | Customer filter, descending timestamp, result limit | Targeted records + SQLite evidence |
+| `alerts` | “Show C1001's alerts” | One supported customer ID | Bounded SQL task against `fraud_alerts` | Optional prose synthesis | Filter by customer; explicit ordering and any status filter requested | Targeted records + SQLite evidence |
+| `accounts` | “Which accounts belong to C1001?” | One supported customer ID | Bounded SQL task against accounts | Optional prose synthesis | Filter by customer; preserve account status | Targeted records + SQLite evidence |
+| `connections` | “Show C1001's connections” | One supported customer ID | Typed Neo4j neighbor operation | Optional prose synthesis | Bounded traversal; preserve relationship direction/type | Nodes/relationships + Neo4j evidence |
+| `device_count` | “How many devices is C1001 connected to?” | One supported customer ID | Typed Neo4j query/operation | No for count; optional explanation | Count distinct eligible device nodes; return supporting relationships | Deterministic count + Neo4j evidence |
+| `customer_comparison` | “Compare C1001 and C1002” | At least two supported customer IDs | Existing comparison workflow | Optional explanation | Existing per-customer deterministic assessments and comparison | Existing comparison result or compatibility mapping |
+| `policy_retrieval` | “What is the shared-device investigation policy?” | No customer ID required | RAG retrieval | Yes for grounded natural-language answer, subject to retrieval availability | Retrieval metadata/citations only; no customer risk/evidence | Answer + exact RAG references/status |
+| `combined_investigation_policy` | “Investigate C1001 using the shared-device policy” | Supported customer ID(s) | Existing fraud workflow + RAG retrieval | Yes for explanation combining returned operational evidence and policy | Investigation and risk remain deterministic; RAG is reference only | Legacy investigation fields + operational evidence + separate RAG references |
+| `clarification_required` | “How many devices is the customer using?” or ambiguous multi-ID query | Missing/ambiguous customer or operation | No source execution until clarified | No | Detect missing ID/ambiguous scope | Clarification response; no fallback customer |
+| `unsupported_query` | Unsupported entity/query or out-of-domain question | Depends on query | No fraud source unless classified as supported policy retrieval | No; optionally a non-authoritative general assistant route if product policy allows | Do not coerce account/transaction/device IDs into customer IDs | Controlled unsupported response or explicitly separate general answer |
+
+Contract recommendations:
+
+- Use a small fraud-domain intent enum/literal and a classifier result carrying
+  `intent`, normalized customer IDs, unsupported identifiers, and any
+  clarification reason. This is justified because the same decision must be
+  consumed by API routing and workflow planning; it should remain a small
+  pure function/module, not a second planning subsystem.
+- Keep plan/task execution inputs contract-compliant and typed/validated at
+  the boundary. Existing `Task.input` dictionaries can carry the result, but
+  the parser should reject unknown intents before execution.
+- Treat explicit `customer_id` plus a different ID in the query as an
+  ambiguity requiring an explicit policy. Current extraction puts the
+  supplied ID first and then appends query IDs; for example, explicit C1001
+  plus query C1002 yields both IDs. Recommendation: preserve both as parsed
+  inputs, then either route to comparison only if comparison intent is
+  explicit or ask for clarification; never silently investigate both.
+- Preserve query order and de-duplication from `apps/fraud/identifiers.py`.
+  Unsupported IDs remain reported, not silently dropped or investigated as
+  customers.
+
+F. Proposed target architecture
+-------------------------------
+
+1. `api/main.py` validates the request and captures request/session identity.
+2. A shared follow-up resolver obtains context only when the query explicitly
+   references a previous turn; independent queries discard prior customer
+   selection.
+3. A deterministic fraud intent classifier resolves supported IDs and emits
+   one supported intent, a clarification, or unsupported status.
+4. The existing registered fraud workflow/Planner creates the operation plan.
+   The existing Agent and ExecutionManager execute SQL, graph, workflow, and
+   RAG tasks through injected registries.
+5. Each result retains source, operation, evidence, status, and limitations.
+   Authorization remains at execution boundaries. Failures are associated
+   with the source/task and do not become success-shaped fallback data.
+6. Existing ResponseSynthesizer receives operational results plus RAG chunks
+   when appropriate. Model output may explain but cannot revise deterministic
+   results.
+7. The API returns legacy report fields for full/aggregate investigations and
+   optional additive fields for intent, execution path, targeted results,
+   grouped evidence/source status, calculations, RAG references, and answer.
+8. The frontend renders the result according to intent while retaining
+   existing investigation reports, activity trace, RAG panels, and
+   conversation correlation.
+
+G. File-level implementation plan
+---------------------------------
+
+Required changes (order follows dependencies):
+
+| File | Existing responsibility | Proposed change | Reuse / dependency |
+|---|---|---|---|
+| `apps/fraud/identifiers.py` | Customer-ID and unsupported-token extraction. | Add conflict/ambiguity output only if needed; retain C#### validation and ordered deduplication. | Reuse existing extraction helpers; no query execution here. |
+| `apps/fraud/workflow.py` | Fraud workflow execution and `plan_query()` classification. | Extend supported intents and typed bounded SQL/graph task creation; fix latest transaction ordering/limit; preserve full investigation, comparison, and partial evidence behavior. | Reuse `execute()`, `_run_resource_query()`, `_with_policy_context()`, ExecutionManager and existing result contracts. |
+| `api/main.py` | Request validation, direct fraud route, legacy response serialization, RAG references. | Route using intent before workflow invocation; use customer context only for recognized follow-ups; retain real RAG chunks/status; return clarifications for missing IDs. | Reuse `_extract_customer_ids`, workflow registry, Agent, existing response fields. |
+| `core/knowledge/resource_router.py` | Explicit alias/name resource routing. | Remove default-node use from user-facing routes or require an explicit validated node ID. Do not use it as fraud intent classifier. | Reuse registry matching and explicit routing where appropriate. |
+| `agent/response_synthesizer.py` | Combines observations/RAG chunks and produces final text. | Allow intent-appropriate synthesis of a single structured targeted result; keep authoritative evidence/calculations separate. | Reuse `EvidenceSet`, source attribution, prompt fitting, ModelGateway. |
+| `core/contracts` (only if needed) | Task/knowledge/evidence/response contracts. | Add minimal typed intent/result/source-status contract if shared call paths require it; avoid duplicating evidence definitions. | Reuse `Task`, `KnowledgeRequest`, `Evidence`, `EvidenceSet`. |
+| `apps/fraud/real.py` | Real resource composition and registration. | Configure bounded source operations; remove `C1001` user-facing default graph node. | Keep DI/composition root ownership, real SQLite and Neo4j resources. |
+| `frontend/src/types.ts` | API response typing. | Add optional intent, result, grouped evidence, calculations, source statuses, and limitations. | Keep current report/aggregate structures unchanged. |
+| `frontend/src/components/ChatWorkspace.tsx` | Chat submission and response display. | Render targeted results and partial/source states; retain separate investigation and policy-reference treatment. | Reuse existing conversation ID capture and report/evidence components. |
+| `frontend/src/components/InvestigationReport.tsx` and `EvidencePanel.tsx` | Investigation evidence display. | Reuse for grouped operational evidence if response shape is compatible; avoid presenting RAG citations as customer evidence. | Keep current report rendering unchanged for old payloads. |
+
+Optional improvements:
+
+- Add a dedicated graph adapter operation if `get_neighbors()` cannot express
+  safe distinct-device counts or shared-device traversal with complete,
+  bounded provenance.
+- Add explicit conversation rename/delete state operations only if included
+  in the product scope; they are not required to correct API intent routing.
+- Add a new API version only if additive optional response fields cannot
+  preserve current clients. No evidence currently requires a version bump.
+
+H. API and frontend contract
+----------------------------
+
+Recommendation: keep `FraudInvestigationResponse` fields
+`investigation`, `aggregate_investigation`, `rag_references`, `rag_retrieval`,
+`trace`, `error`, and `metadata` as-is for existing clients. Add optional
+fields rather than changing the meaning of `success` or existing report
+shapes. The following are illustrative target structures, not current
+responses or verified runtime payloads:
+
+Targeted transactions:
+
+```json
+{
+  "success": true,
+  "intent": "transactions",
+  "selected_path": "targeted_retrieval",
+  "answer": "Explanation grounded in the returned records.",
+  "targeted_result": {
+    "source": "business_db",
+    "records": ["<parameterized, customer-filtered transaction rows>"],
+    "evidence": ["<SQLite evidence records>"]
+  },
+  "source_status": [{"source": "business_db", "status": "succeeded"}],
+  "limitations": ["<result limit, if applied>"]
+}
+```
+
+Device-count query:
+
+```json
+{
+  "success": true,
+  "intent": "device_count",
+  "selected_path": "targeted_retrieval",
+  "answer": "Explanation of the returned device count.",
+  "targeted_result": {
+    "source": "customer_graph",
+    "calculation": {"name": "distinct_connected_devices", "value": "<computed count>"},
+    "evidence": ["<supporting device relationships>"]
+  },
+  "source_status": [{"source": "customer_graph", "status": "succeeded"}]
+}
+```
+
+Full investigation:
+
+```json
+{
+  "success": true,
+  "intent": "full_investigation",
+  "selected_path": "fraud_investigation",
+  "investigation": "<existing InvestigationReport payload, unchanged>",
+  "rag_references": [],
+  "metadata": {"status": "complete"}
+}
+```
+
+Policy-only query:
+
+```json
+{
+  "success": true,
+  "intent": "policy_retrieval",
+  "selected_path": "rag",
+  "answer": "<grounded synthesized answer>",
+  "rag_retrieval": {
+    "status": "retrieved",
+    "references": ["<the exact chunks used by synthesis>"]
+  },
+  "source_status": [{"source": "rag", "status": "succeeded"}]
+}
+```
+
+Combined investigation and policy:
+
+```json
+{
+  "success": true,
+  "intent": "combined_investigation_policy",
+  "selected_path": "fraud_investigation+rag",
+  "investigation": "<existing InvestigationReport payload, unchanged>",
+  "answer": "<evidence-grounded explanation>",
+  "operational_evidence": ["<SQLite/Neo4j evidence>"],
+  "rag_references": ["<policy/reference chunks, not customer evidence>"],
+  "source_status": [
+    {"source": "business_db", "status": "succeeded"},
+    {"source": "customer_graph", "status": "succeeded"},
+    {"source": "rag", "status": "succeeded"}
+  ]
+}
+```
+
+Partial source failure:
+
+```json
+{
+  "success": false,
+  "intent": "transactions",
+  "selected_path": "targeted_retrieval",
+  "targeted_result": {"source": "business_db", "records": ["<successful evidence>"]},
+  "source_status": [
+    {"source": "business_db", "status": "succeeded"},
+    {"source": "customer_graph", "status": "unavailable"}
+  ],
+  "limitations": ["<specific unavailable-source limitation>"],
+  "error": "<request-level partial/failure explanation>"
+}
+```
+
+Contract notes:
+
+- Use actual arrays/objects in implementation, not the illustrative strings
+  above. Do not turn placeholders into fake records.
+- `success` and request outcome semantics need to remain consistent with
+  existing single/aggregate investigation behavior. A partial response may
+  contain successful source results; per-source status and request status
+  should not be conflated.
+- Keep RAG citations based on retrieved chunks and separately typed from
+  operational `Evidence`.
+- Do not return or expose private chain-of-thought. Return execution metadata,
+  evidence provenance, source status, and concise grounded explanations only.
+
+I. Test plan
+------------
+
+| Behavior | Existing coverage to reuse | New focused coverage |
+|---|---|---|
+| Full investigation unchanged | `tests/unit/test_api.py` investigation and single-customer cases; `tests/unit/test_fraud_workflow.py`; `tests/unit/test_fraud_real_composition.py` | API contract regression for existing single and aggregate report fields. |
+| Intent recognition for all categories | `tests/unit/test_fraud_rag.py:test_operational_and_mixed_customer_queries_remain_on_fraud_workflow` | Table-driven classifier tests for full, transactions, alerts, accounts, connections, device count, comparison, policy, combined, clarification, unsupported. |
+| API targeted routing and comparison | `tests/unit/test_api.py` workflow registration and aggregate API tests | API-level assertion of query kind/source calls for every intent; explicit comparison must choose comparison, not aggregate investigation. |
+| Identifier conflicts and missing IDs | `tests/unit/test_api.py` mixed/unsupported identifier cases | Explicit customer ID differing from query ID; unsupported-only entity; missing-ID graph request must clarify and must not reach default C1001. |
+| SQL query correctness | `tests/unit/test_fraud_workflow.py`, `tests/unit/test_sqlite_backend_integration.py` | Verify latest transaction descending order, explicit maximum limit, customer filtering, alert filters, parameter binding, and no query outside approved templates. |
+| Graph relationships/device count | `tests/unit/test_graph_execution.py`, `tests/unit/test_heterogeneous_multigraph.py`, `tests/unit/test_multi_graph_use_case.py` | Distinct connected-device count, shared-device traversal, supporting edge provenance, missing customer, and no implicit default ID. |
+| Policy and mixed retrieval | `tests/unit/test_fraud_rag.py` mixed-request and citation tests | Policy-only from API; exact chunks used in synthesis equal response references; mixed SQLite/Neo4j/RAG with each source independently observable. |
+| Authorization and source failures | `tests/unit/test_authorization.py`, `tests/unit/test_multi_source_investigation.py`, `tests/integration/test_end_to_end_scenarios.py` | Per-source allow/deny and partial success matrix; denied/unavailable source is never represented as success or as fabricated evidence. |
+| Follow-up vs independent query | `tests/unit/test_follow_up_and_progress.py`, `tests/unit/test_session_memory.py` | Fraud endpoint same-session follow-up uses prior customer only when explicit reference pattern qualifies; policy/general request discards stale customer context. |
+| Synthesis and provenance | `tests/unit/test_fraud_rag.py` synthesis/citation tests; `tests/unit/test_evidence.py` | Single structured targeted result invokes the model if requested; count/IDs/risk fields remain deterministic; RAG is never operational evidence; no-context abstains. |
+| API compatibility | `tests/unit/test_api.py`, `tests/integration/test_api_operational_readiness.py` | Old investigation/aggregate response consumers tolerate additive optional fields; targeted response has stable contract. |
+| Frontend response behavior | `frontend/tests/conversationState.test.cjs` | Typecheck/build for each response kind; tests for targeted, policy, combined, and partial evidence rendering without changing history correlation. |
+
+Reuse fixtures only after confirming their setup semantics. Unit tests use
+registered test resources and synthetic data; `tests/live/test_fraud_databases.py`
+and integration tests may depend on external/local resources. This audit did
+not execute tests or mutate test data.
+
+J. Implementation sequence and acceptance criteria
+--------------------------------------------------
+
+Phase 1 — Characterize before changing routing
+- Add intent and API path tests, including ID conflicts, missing IDs, stale
+  context, and explicit comparison.
+- Acceptance: all current API response shape tests remain valid; new tests
+  establish exactly which source/workflow is selected per example query.
+
+Phase 2 — Introduce a small classification contract
+- Create/reuse one pure fraud intent classifier used by the direct API and
+  `FraudInvestigationWorkflow.plan_query()`.
+- Acceptance: complete intent matrix is deterministic; unknown/ambiguous
+  requests do not execute data sources; no second planner is introduced.
+
+Phase 3 — Bounded targeted operations
+- Add parameterized latest transaction query; typed distinct-device count and
+  shared-device lookup; retain existing alerts/accounts/connections methods.
+- Acceptance: customer scope, result bounds, edge types, count semantics, and
+  evidence attribution are tested. No arbitrary generated SQL/Cypher.
+
+Phase 4 — Wire API to existing Agent/workflow execution
+- Route classified intents into existing workflow/task execution and resolve
+  follow-up context explicitly.
+- Acceptance: full investigations and comparisons use existing deterministic
+  paths; targeted queries avoid full investigation; independent requests do
+  not inherit stale IDs; graph requests without IDs never select C1001.
+
+Phase 5 — Source-aware synthesis and response envelope
+- Carry exact observations, RAG chunks, status, and limitations through API.
+  Update single-result synthesis behavior for eligible targeted intents.
+- Acceptance: citations exactly match supplied chunks; deterministic numbers
+  and risk outcomes remain unchanged; partial sources are explicit; no private
+  reasoning is exposed.
+
+Phase 6 — Frontend compatibility and regression
+- Add optional response types and intent-aware result rendering using existing
+  report/evidence components.
+- Acceptance: legacy reports still render, targeted/policy/mixed/partial cases
+  render source-grouped evidence correctly, conversation histories and
+  late-response correlation remain intact.
+
+Phase 7 — Verification
+- Run focused unit/API tests, relevant integration tests with test resources,
+  full backend regression, frontend tests/build, compilation, and
+  `git diff --check`.
+- Acceptance: report exact commands/results; separately label live DB/model
+  and browser checks if not performed. Never state runtime inference works
+  without successful execution.
+
+K. Risks and unresolved questions
+---------------------------------
+
+- **Product decision required before implementation:** If an explicit
+  `customer_id` differs from a customer ID in the query, should the API reject
+  as conflicting input or ask the user to confirm a comparison? Current code
+  prepends the supplied ID and includes query IDs; no explicit conflict
+  contract is present.
+- **Product/domain definition required:** Does “connected devices” count only
+  direct `USES` relationships, and how should a `SHARES_DEVICE_WITH`
+  relationship contribute? The schema and examples show both forms, but no
+  current count definition is encoded.
+- **Product policy required:** What is the approved maximum transaction
+  result limit and is alert status filtering defaulted or only applied when
+  requested?
+- **Architecture constraint:** `KnowledgeDecision` defaults to RAG when no
+  source is explicit and RAG is available. This is a generic fallback, not
+  semantic operational routing. Ensure the fraud intent router chooses typed
+  operational tasks first; do not rely on that fallback for SQLite/Neo4j.
+- **Runtime-unverified:** No actual SQLite/Neo4j deployment data, authorization
+  configuration, model behavior, response latency, or live frontend/browser
+  interaction was verified.
+- **Compatibility risk:** Changing targeted workflow answers from direct
+  deterministic formatting to SLM synthesis changes behavior expected by
+  existing tests. Keep authoritative records and calculations machine-readable
+  and ensure failures in model synthesis do not masquerade as successful
+  generated answers.
+- **Scope note:** Rename/delete conversation features are absent, but are not
+  necessary for intent-aware routing. Treat them as optional unless separately
+  requested.
+
+Final audit status
+------------------
+This expanded audit is a source-based design report only. The repository code
+was not changed or formatted; tests were not run; no model, database, or
+browser runtime was exercised; no dependencies were installed; and no commit
+or push was made. The findings and recommendations are for review before a
+separate implementation task.
