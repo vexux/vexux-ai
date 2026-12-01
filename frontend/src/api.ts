@@ -1,7 +1,8 @@
 import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
 import type { Conversation, ConversationMessage } from './conversationState'
 
-const baseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8000'
+const configuredApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
+const baseUrl = import.meta.env.DEV ? '' : configuredApiUrl || 'http://localhost:8000'
 let dashboardRequest: Promise<DashboardOverview> | null = null
 let csrfToken: string | null = null
 
@@ -183,7 +184,7 @@ export function getDashboardOverview(): Promise<DashboardOverview> {
 
 export async function checkHealth(): Promise<boolean> {
   try {
-    const response = await fetch(`${baseUrl}/health`)
+    const response = await request('/health', {}, false)
     return response.ok
   } catch {
     return false

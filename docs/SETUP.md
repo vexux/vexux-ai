@@ -88,13 +88,9 @@ be at least 8 characters and at most 256 characters. The API derives salted
 PBKDF2-SHA256 password hashes in memory and never returns password values or
 hashes through authentication endpoints.
 
-The local Vite development login page includes `Demo Accounts` shortcuts for
-the built-in credentials. Selecting one only fills the form; the user must
-still press **Sign in**, which calls the regular login endpoint. The
-development-only shortcut values are removed from production frontend builds.
-When credentials are overridden, shortcuts are disabled and the configured
-credentials must be entered manually. The API's public auth configuration
-does not return plaintext credentials.
+The login page does not display demo account shortcuts or credentials.
+Enter the configured synthetic username and password manually; the API's
+public authentication configuration never returns plaintext credentials.
 
 `APP_ENV`/`ENVIRONMENT` values `prod` and `production` prohibit demo mode; other
 non-local environment values are also rejected. Demo mode is not a production
@@ -113,8 +109,9 @@ expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
 default so it works over local HTTP; set `VEXUX_AUTH_COOKIE_SECURE=true` when
 using local HTTPS. Authenticated state-changing requests require both the
 session-bound CSRF cookie and `X-CSRF-Token` header, plus a local frontend
-`Origin`. Use matching hostnames for the UI and API (the default frontend API
-URL is `http://localhost:8000`) so browser cookie same-site rules apply.
+`Origin`. During development, the browser sends same-origin relative API
+requests through the Vite proxy; set `VITE_API_URL` to the loopback backend
+target rather than making browser requests directly to a different hostname.
 Sessions are invalidated on logout and expire, but are not shared across
 multiple API worker processes and are lost when the process restarts.
 
@@ -449,8 +446,20 @@ npm run dev
 Open `http://localhost:5173`. The AI Investigator sends customer investigations to
 `POST /api/v1/fraud/investigate`, which executes the registered
 `fraud_investigation` workflow through the real Neo4j/SQLite composition.
-Set `VITE_API_URL` to another FastAPI origin if the backend is not served at
-`http://127.0.0.1:8000`.
+Set `VITE_API_URL` to the FastAPI origin if the backend is not served at
+`http://127.0.0.1:8000`. In development, Vite proxies `/api` and `/health` to
+that configured origin while the browser uses its frontend origin. This keeps
+session cookies same-site even when Vite selects a different port because the
+default port is occupied. Keep the backend bound to `127.0.0.1` and set the
+proxy target to its local loopback URL. The browser only communicates with the
+frontend origin, so the proxy prevents `localhost` versus `127.0.0.1` from
+causing a cross-site session-cookie request.
+
+The demo CSRF origin check and API CORS policy allow HTTP(S) origins only from
+`localhost` and `127.0.0.1`, on any valid local development port. Other
+hostnames and non-loopback origins remain rejected. Session cookies remain
+HttpOnly, path `/`, SameSite=Lax, and non-Secure for local HTTP unless
+`VEXUX_AUTH_COOKIE_SECURE=true` is explicitly configured for HTTPS.
 
 For a production frontend bundle:
 

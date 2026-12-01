@@ -5,9 +5,11 @@ from types import SimpleNamespace
 from api.authentication import (
     CSRF_COOKIE,
     clear_demo_sessions,
+    is_allowed_demo_origin,
     validate_demo_auth_config,
 )
-from api.main import app
+from api.main import app, get_conversation_store
+from api.conversation_store import SQLiteConversationStore
 from core.config import load_auth_config_from_env
 from core.contracts.response import AgentResponse
 
@@ -135,6 +137,7 @@ def test_auth_config_never_returns_plaintext_credentials(demo_environment):
 
     assert response.status_code == 200
     assert response.json()["demo_enabled"] is True
+    assert response.json()["synthetic_identities"] == ["admin", "support"]
     assert response.json()["demo_shortcuts_enabled"] is False
     for password in PASSWORDS.values():
         assert password not in response.text
@@ -160,10 +163,17 @@ def test_login_sets_http_only_session_and_returns_synthetic_user_without_hash(de
     assert current.json()["user"]["username"] == "admin"
 
 
-def test_invalid_credentials_do_not_create_session(demo_environment):
+@pytest.mark.parametrize(
+    ("username", "password"),
+    [
+        ("admin", "incorrect-password"),
+        ("invalid-user", "incorrect-password"),
+    ],
+)
+def test_invalid_credentials_do_not_create_session(demo_environment, username, password):
     client = _client()
 
-    response = _login(client, "admin", "incorrect-password")
+    response = _login(client, username, password)
 
     assert response.status_code == 401
     assert client.cookies.get("vexux_demo_session") is None
@@ -187,6 +197,102 @@ def test_login_rejects_untrusted_origin(demo_environment):
     )
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:5176",
+        "http://localhost:64321",
+        "https://localhost:5176",
+        "http://127.0.0.1:5176",
+    ],
+)
+def test_local_demo_origin_allows_loopback_on_any_development_port(origin):
+    assert is_allowed_demo_origin(origin)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://example.invalid",
+        "http://localhost.evil.invalid:5176",
+        "http://192.168.1.10:5176",
+        "file://localhost",
+        "http://localhost:999999",
+        "http://localhost:",
+        "http://localhost:5176 ",
+        "http://localhost/path",
+        "http://user@localhost:5176",
+    ],
+)
+def test_local_demo_origin_rejects_non_loopback_or_malformed_origins(origin):
+    assert not is_allowed_demo_origin(origin)
+
+
+def test_dynamic_local_origin_auth_cookie_session_conversations_and_dashboard(
+    demo_environment, tmp_path, monkeypatch
+):
+    origin = "http://localhost:5176"
+    client = _client()
+    app.dependency_overrides[get_conversation_store] = lambda: SQLiteConversationStore(
+        tmp_path / "origin-conversations.db"
+    )
+
+    login = client.post(
+        "/api/v1/auth/login",
+        headers={"Origin": origin},
+        json={"username": "admin", "password": PASSWORDS["admin"]},
+    )
+
+    assert login.status_code == 200
+    assert login.headers["access-control-allow-origin"] == origin
+    assert login.headers["access-control-allow-credentials"] == "true"
+    cookies = login.headers.get_list("set-cookie")
+    session_cookie = next(cookie for cookie in cookies if "vexux_demo_session=" in cookie)
+    csrf_cookie = next(cookie for cookie in cookies if "vexux_demo_csrf=" in cookie)
+    assert "HttpOnly" in session_cookie
+    assert "Path=/" in session_cookie and "Path=/" in csrf_cookie
+    assert "SameSite=lax" in session_cookie and "SameSite=lax" in csrf_cookie
+    assert "Secure" not in session_cookie and "Secure" not in csrf_cookie
+    assert client.cookies.get("vexux_demo_session")
+    assert client.cookies.get("vexux_demo_csrf")
+
+    session = client.get("/api/v1/auth/session", headers={"Origin": origin})
+    conversations = client.get("/api/v1/conversations", headers={"Origin": origin})
+    assert session.status_code == 200
+    assert session.headers["access-control-allow-origin"] == origin
+    assert session.headers["access-control-allow-credentials"] == "true"
+    assert session.json()["user"]["username"] == "admin"
+    assert conversations.status_code == 200
+    assert conversations.headers["access-control-allow-origin"] == origin
+    assert conversations.headers["access-control-allow-credentials"] == "true"
+
+    class DashboardRepository:
+        def dashboard_overview(self):
+            return {}
+
+    monkeypatch.setattr(
+        "api.main.get_config",
+        lambda: SimpleNamespace(sql_database_path="synthetic-demo-db"),
+    )
+    monkeypatch.setattr(
+        "api.main.SQLiteFraudRepository",
+        lambda _path: DashboardRepository(),
+    )
+    monkeypatch.setattr("api.main.get_real_agent", lambda: None)
+    dashboard = client.get("/api/v1/dashboard/overview", headers={"Origin": origin})
+    assert dashboard.status_code == 200
+    assert dashboard.headers["access-control-allow-origin"] == origin
+    assert dashboard.headers["access-control-allow-credentials"] == "true"
+
+    csrf_token = client.cookies[CSRF_COOKIE]
+    logout = client.post(
+        "/api/v1/auth/logout",
+        headers={"Origin": origin, "X-CSRF-Token": csrf_token},
+    )
+    assert logout.status_code == 200
+    assert client.get("/api/v1/auth/session").status_code == 401
 
 
 def test_demo_mode_is_rejected_for_unrecognized_environment(demo_environment, monkeypatch):
@@ -332,6 +438,10 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
     monkeypatch.setattr("api.main.get_agent", provide_agent)
     sqlite_calls = []
     monkeypatch.setattr("api.main.get_config", lambda: sqlite_calls.append("sqlite"))
+    monkeypatch.setattr(
+        "api.main.get_real_agent",
+        lambda: agent_calls.append("real_agent"),
+    )
 
     response = client.post(
         "/api/v1/agent/run",
@@ -340,6 +450,21 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
     )
 
     assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Support cannot access customer-specific fraud evidence."
+    )
+    assert agent_calls == []
+    assert sqlite_calls == []
+
+    fraud_response = client.post(
+        "/api/v1/fraud/investigate",
+        headers=_csrf_headers(client),
+        json={"query": "Show transactions for customer C1001"},
+    )
+    assert fraud_response.status_code == 403
+    assert fraud_response.json()["detail"] == (
+        "Support cannot access customer-specific fraud evidence."
+    )
     assert agent_calls == []
     assert sqlite_calls == []
 

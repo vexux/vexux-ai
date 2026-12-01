@@ -3774,6 +3774,108 @@ Remaining limitations
 - Support’s policy-answer quality and real model availability require a
   permitted local runtime and a successful end-to-end inference check.
 
+Local Development Authentication Cookie Flow Fix
+=================================================
+Date: 2026-12-02
+
+Root cause and evidence
+-----------------------
+- The previous allowed-origin policy listed only fixed Vite ports, so
+  `http://localhost:5176` was rejected by the source currently on disk.
+  The reported 200-login/401-follow-up sequence was not reproduced against
+  the currently running API: its login request returned **403
+  “Request origin is not authorized.”** That API process had not loaded the
+  source change. No existing runtime process was stopped or replaced.
+- The frontend was configured to call `http://127.0.0.1:8010` directly while
+  served from `http://localhost:5176`. These are different browser sites.
+  With the existing `SameSite=Lax` session cookie, a credentialed cross-site
+  fetch can omit the cookie. This explains the 200-then-401 symptom when
+  login succeeds, but was not itself observed in the currently running API.
+- The login endpoint already issues an HttpOnly session cookie; the shared
+  frontend request helper already sets `credentials: 'include'`. Cookie
+  attributes remain `Path=/`, `SameSite=Lax`, and `Secure` is configurable
+  (off for local HTTP by default). Mutating requests continue to require the
+  CSRF cookie/header and an allowed Origin.
+
+Existing partial work review
+----------------------------
+- Retained the Vite proxy, relative development API paths, loopback-only
+  origin handling, and credentialed CORS from the interrupted work.
+- Tightened origin validation so malformed origins, including an empty port
+  and whitespace suffix, do not pass.
+- Moved the explicit Support customer-data denial ahead of generic
+  customer-scope validation on both the legacy agent route and fraud
+  investigation route. This preserves pre-retrieval denial while returning
+  the clear Support-specific message.
+- Removed stale setup text describing demo-account shortcuts. The login
+  component already contains only the Vexux AI brand, username, password,
+  sign-in control, and necessary error feedback. Admin and Support remain the
+  only configured synthetic identities.
+
+Fix
+---
+- `api/authentication.py` now validates development origins by scheme,
+  exact loopback hostname (`localhost` or `127.0.0.1`), and valid optional
+  port rather than a fixed port list. Other hostnames and malformed origins
+  remain rejected.
+- `api/main.py` configures credentialed CORS for that same loopback-only
+  origin policy.
+- `frontend/vite.config.ts` proxies `/api` and `/health` to the configured
+  `VITE_API_URL` (fallback `http://127.0.0.1:8000`). Browser calls in
+  development are same-origin, avoiding the localhost/127.0.0.1 cookie
+  site mismatch.
+- `frontend/src/api.ts` uses same-origin URLs in development and consistently
+  sends credentials through the common request helper, including health
+  checks.
+- `docs/SETUP.md` documents the configured-backend proxy and local cookie
+  behavior; it no longer documents removed login shortcuts.
+
+Files changed
+-------------
+- `api/authentication.py`
+- `api/main.py`
+- `docs/SETUP.md`
+- `frontend/src/api.ts`
+- `frontend/vite.config.ts`
+- `tests/unit/test_demo_auth.py`
+- `VEXUX_AUDIT_REPORT.txt`
+
+Regression coverage and validation
+----------------------------------
+- Added tests for arbitrary local development ports, rejection of external
+  and malformed origins, credentialed CORS behavior, cookie attributes,
+  CSRF-protected logout, session invalidation, and
+  login/session/conversation/dashboard requests with `http://localhost:5176`.
+- Focused authentication, conversation ownership, fraud workflow, and API
+  security tests: **81 passed**. Pytest reported **359 existing
+  `datetime.utcnow()` deprecation warnings**.
+- Python compile checks: **passed** for the changed implementation and
+  relevant test modules.
+- Frontend production build and TypeScript checks: **passed**.
+- `git diff --check`: **passed**.
+- Isolated browser verification on `http://localhost:15176` through Vite's
+  configured proxy to an API bound to `127.0.0.1:18011`: Admin signed in and
+  the dashboard rendered. Support signed in, the policy workspace and System
+  Status loaded, and the UI remained authenticated while navigating to
+  System Status. Browser fetches returned session **200**, conversations
+  **200**, CSRF-protected logout **200**, and session after logout **401**;
+  the readable CSRF cookie was present, and the authenticated session
+  endpoint confirms the HttpOnly session cookie was transmitted. The isolated
+  API used temporary synthetic credentials.
+- The user’s existing frontend/backend pair was not re-tested successfully
+  with updated backend code: the browser page at `localhost:5176` still
+  received **403 “Request origin is not authorized.”** This confirms that
+  the already-running API has not loaded the updated origin policy. The
+  reported **200 then 401** sequence was not reproduced against that process;
+  a successful login against the updated backend and missing-cookie 401
+  were instead covered by the isolated proxy browser check and regression
+  tests. Restart the existing backend/frontend using the updated source to
+  apply the changes at the configured ports.
+- The production build regenerated `frontend/tsconfig.app.tsbuildinfo`; that
+  generated-only change was restored and is not included in the changed-file
+  list.
+- No dependencies were installed, and no commit or push was made.
+
 Vexux Authentication Acceptance Correction
 ==========================================
 Date: 2026-12-02

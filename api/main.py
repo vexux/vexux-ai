@@ -24,6 +24,7 @@ from api.conversation_store import (
     SQLiteConversationStore,
 )
 from api.authentication import (
+    DEMO_ORIGIN_REGEX,
     DemoAuthenticationMiddleware,
     DemoAuthConfigurationError,
     delete_session_cookies,
@@ -356,16 +357,7 @@ app.add_middleware(DemoAuthenticationMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-        "https://localhost:5173",
-        "https://127.0.0.1:5173",
-        "https://localhost:5174",
-        "https://127.0.0.1:5174",
-    ],
+    allow_origin_regex=DEMO_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "X-CSRF-Token"],
@@ -607,8 +599,8 @@ def run_agent(
     request: Request,
     principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
 ):
-    principal.require_customer_access(_extract_customer_ids(payload.query, None))
     _require_support_query_access(principal, payload.query)
+    principal.require_customer_access(_extract_customer_ids(payload.query, None))
     agent = get_agent()
     logger.info(
         "api.agent.request",
@@ -988,8 +980,8 @@ def investigate_fraud(
     actor = principal.actor_id
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
     unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
-    principal.require_customer_access(customer_ids)
     _require_support_query_access(principal, payload.query)
+    principal.require_customer_access(customer_ids)
     session_key = (execution_session_id or session_id, actor)
     previous_turn = _session_customer_ids.get(session_key)
     is_explicit_follow_up = bool(

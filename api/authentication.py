@@ -6,10 +6,12 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from starlette.authentication import AuthCredentials, SimpleUser, UnauthenticatedUser
 
@@ -19,16 +21,7 @@ from core.config import AuthConfig, load_auth_config_from_env
 SESSION_COOKIE = "vexux_demo_session"
 CSRF_COOKIE = "vexux_demo_csrf"
 CSRF_HEADER = "x-csrf-token"
-ALLOWED_DEMO_ORIGINS = frozenset({
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5174",
-    "http://127.0.0.1:5174",
-    "https://localhost:5173",
-    "https://127.0.0.1:5173",
-    "https://localhost:5174",
-    "https://127.0.0.1:5174",
-})
+DEMO_ORIGIN_REGEX = r"^https?://(?:localhost|127\.0\.0\.1)(?::\d+)?$"
 _PBKDF2_ITERATIONS = 240_000
 _PASSWORD_MIN_LENGTH = 8
 
@@ -63,6 +56,22 @@ _account_cache_lock = threading.Lock()
 _account_cache_secret = secrets.token_bytes(32)
 _account_cache_fingerprint: bytes | None = None
 _account_cache: tuple[DemoAccount, ...] = ()
+
+
+def is_allowed_demo_origin(origin: str | None) -> bool:
+    """Allow only HTTP(S) origins on the explicit local loopback hostnames."""
+    if not origin or not re.fullmatch(DEMO_ORIGIN_REGEX, origin, re.IGNORECASE):
+        return False
+    try:
+        parsed = urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() in {"http", "https"}
+        and parsed.hostname is not None
+        and parsed.hostname.lower() in {"localhost", "127.0.0.1"}
+    )
 
 
 def _password_hash(password: str, salt: bytes) -> bytes:
@@ -310,7 +319,7 @@ class DemoAuthenticationMiddleware:
         origin = headers.get("origin")
         if method in {"POST", "PUT", "PATCH", "DELETE"}:
             if (session is not None or path == "/api/v1/auth/login") and (
-                origin not in ALLOWED_DEMO_ORIGINS
+                not is_allowed_demo_origin(origin)
             ):
                 await _send_json(send, 403, {"detail": "Request origin is not authorized."})
                 return
