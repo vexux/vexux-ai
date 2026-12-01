@@ -3466,3 +3466,79 @@ Limitations and unverified behavior
 - Optional-package tests remain unexecuted because dependencies were absent;
   package installation was intentionally not performed.
 - No commit or push was made.
+
+Exact chat-template token counting - verified fix
+================================================
+
+Root cause
+----------
+- The configured llama.cpp chat handler is a completion wrapper, not a
+  render-only formatter. Calling it to count tokens ran the completion path
+  and returned a dictionary; the old budget code then tried to read
+  `.prompt` from that dictionary, raising
+  `AttributeError: 'dict' object has no attribute 'prompt'`.
+- The failure was reproduced with the configured local GGUF. The active
+  provider was `llama_cpp`, model `Qwen3-1.7B-Q4_K_M.gguf`, using
+  `llama-cpp-python 0.3.38`, the default chat-template format, a 2,048-token
+  context window, and a four-thread CPU configuration. No credentials or
+  unrelated environment values were recorded.
+
+Fix
+---
+- The Llama.cpp provider now obtains the selected chat handler's render-only
+  formatter and uses it to render the same messages that completion uses.
+  It tokenizes that exact rendered prompt with the model's native tokenizer
+  and the same BOS/special-token settings as the installed chat handler.
+  Counting does not invoke generation.
+- Missing/unsupported formatters, tokenizers, or render failures now produce
+  a provider/model/chat-format-specific exact-count error. The gateway
+  validates the budget fields and refuses absent, malformed, or inconsistent
+  budgets. Synthesis does not proceed without a valid exact budget.
+- Output-token reservation and the configured context limit remain enforced;
+  no character-count fallback or unsafe truncation was added. The fake/test
+  gateways now use an explicitly defined one-UTF-8-byte-per-token tokenizer.
+- Frontend generation failures are shown as errors, and retained retrieval
+  references are labeled as references rather than as an answer.
+
+Validation results
+------------------
+- Focused provider, RAG, and affected workflow tests: **147 passed**.
+- Available backend suite: **564 passed, 1 skipped, 1 deselected**. The
+  unfiltered suite cannot collect two optional-package test modules because
+  `mistralai` and `datasets` are not installed; excluding those modules still
+  exposed one Mistral configuration test requiring `mistralai`, so that
+  single test was deselected. No packages were installed.
+- Deterministic system evaluation: **44/44 passed**.
+- Offline RAG evaluation: **8/8 passed**.
+- Frontend production build: passed.
+- Python `compileall`: passed. Pylance reported no errors in the modified
+  Python files. `git diff --check`: passed.
+- Runtime token-budget check against the configured GGUF succeeded with
+  **52 prompt tokens**, **64 output tokens reserved**, and a 2,048-token
+  context window.
+- A real local GGUF inference and a complete response-synthesis run with
+  supplied shared-device RAG evidence both succeeded. A 32-token trial ended
+  inside an incomplete Qwen thinking block; retrying with 128 output tokens
+  produced `READY`. This confirms local inference for the configured Qwen
+  model only; it is not evidence for a different model/provider.
+- No model or package was downloaded. No commit or push was made.
+
+Files changed
+-------------
+- `models/providers/llama_cpp.py`
+- `core/model_gateway/gateway.py`
+- `agent/response_synthesizer.py`
+- `models/providers/fake.py`
+- `evaluation/runner.py`
+- `frontend/src/components/ChatWorkspace.tsx`
+- `frontend/tsconfig.app.tsbuildinfo` (TypeScript build metadata)
+- `tests/prompt_budget.py`
+- `tests/unit/test_llama_cpp_provider.py`
+- `tests/unit/test_fake_provider.py`
+- `tests/unit/test_fraud_rag.py`
+- `tests/unit/test_follow_up_and_progress.py`
+- `tests/unit/test_fraud_workflow.py`
+- `tests/unit/test_knowledge_sources.py`
+- `tests/unit/test_multi_task_failure.py`
+- `tests/unit/test_rag_hardening.py`
+- `tests/unit/test_session_memory.py`

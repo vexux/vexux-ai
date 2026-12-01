@@ -11,9 +11,10 @@ from agent.execution_manager import ExecutionManager
 from agent.planner import Planner
 from agent.response_synthesizer import ResponseSynthesizer
 from agent.agent import Agent
+from tests.prompt_budget import ExactBudgetMixin
 
 
-class MockModelGateway:
+class MockModelGateway(ExactBudgetMixin):
     """Mock Model Gateway for fast, deterministic testing."""
 
     def __init__(self, default_response: str = '{"intent": "general", "confidence": 1.0, "entities": {}}'):
@@ -415,4 +416,3 @@ if __name__ == "__main__":
 
     if failed > 0:
         exit(1)
-

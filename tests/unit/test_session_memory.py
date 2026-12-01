@@ -11,9 +11,10 @@ from core.context.context_manager import ContextManager
 from core.contracts.execution import ExecutionResult
 from core.contracts.observation import Observation
 from core.tools.registry import ToolRegistry
+from tests.prompt_budget import ExactBudgetMixin
 
 
-class Gateway:
+class Gateway(ExactBudgetMixin):
     def __init__(self, responses=None):
         self.responses = list(responses or [])
         self.prompts = []

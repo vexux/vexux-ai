@@ -10,6 +10,7 @@ from core.contracts.execution import AgentContext, Task
 from core.contracts.observation import Observation
 from rag.pipeline import RAGPipeline
 from rag.embedder import Embedder
+from tests.prompt_budget import ExactBudgetMixin
 
 
 class FakeRetrieval:
@@ -162,7 +163,7 @@ def test_rag_answer_uses_injected_model_gateway():
                 }
             ]
 
-    class Gateway:
+    class Gateway(ExactBudgetMixin):
         def __init__(self):
             self.prompt = None
 
@@ -272,7 +273,7 @@ def test_invalid_top_k_is_controlled_failure():
 
 
 def test_structured_single_retrieval_result_is_synthesized():
-    class Gateway:
+    class Gateway(ExactBudgetMixin):
         def __init__(self):
             self.prompts = []
 

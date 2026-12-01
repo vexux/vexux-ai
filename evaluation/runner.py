@@ -93,6 +93,17 @@ class EvaluationGateway:
         self.prompts: list[str] = []
         self.replan_mode: str | None = None
 
+    @staticmethod
+    def prompt_budget(prompt: str, *, max_new_tokens: int) -> dict[str, int | bool]:
+        prompt_tokens = len(prompt.encode("utf-8"))
+        context_window = 1_000_000
+        return {
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": max_new_tokens,
+            "context_window": context_window,
+            "fits": prompt_tokens + max_new_tokens <= context_window,
+        }
+
     def generate(self, prompt: str, **kwargs) -> str:
         self.prompts.append(prompt)
 

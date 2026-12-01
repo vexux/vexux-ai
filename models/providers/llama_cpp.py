@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import threading
 from pathlib import Path
@@ -38,6 +39,17 @@ class PromptContextLimitError(RuntimeError):
             "Shorten the request or reduce non-critical retrieved reference "
             "context; investigation findings and evidence are not truncated."
         )
+
+
+class PromptTokenCountError(RuntimeError):
+    """Raised when llama.cpp cannot provide an exact rendered prompt count."""
+
+    code = "exact_token_count_unavailable"
+
+    def __init__(self, message: str, *, chat_format: str | None = None) -> None:
+        self.provider = "llama_cpp"
+        self.chat_format = chat_format
+        super().__init__(message)
 
 
 class LlamaCppProvider:
@@ -143,9 +155,9 @@ class LlamaCppProvider:
         messages: list[dict[str, str]],
         output_tokens: int,
     ) -> dict[str, int | bool]:
+        chat_format = getattr(model, "chat_format", None)
         try:
             chat_handlers = getattr(model, "_chat_handlers", None) or {}
-            chat_format = getattr(model, "chat_format", None)
             handler = (
                 getattr(model, "chat_handler", None)
                 or chat_handlers.get(chat_format)
@@ -154,18 +166,56 @@ class LlamaCppProvider:
                 from llama_cpp import llama_chat_format
 
                 handler = llama_chat_format.get_chat_completion_handler(chat_format)
-            formatted = handler(llama=model, messages=messages)
+            formatter = inspect.getclosurevars(handler).nonlocals.get(
+                "chat_formatter"
+            )
+            if not callable(formatter):
+                raise PromptTokenCountError(
+                    "Exact token counting is unavailable for the local "
+                    f"llama.cpp model '{self.model_name}': chat format "
+                    f"'{chat_format}' does not expose a render-only formatter. "
+                    "Use a GGUF with a supported embedded chat template or "
+                    "configure a compatible llama-cpp-python chat handler; "
+                    "generation was not attempted.",
+                    chat_format=chat_format,
+                )
+            formatted = formatter(messages=messages)
+            rendered_prompt = formatted.prompt
+            added_special = formatted.added_special
+            if not isinstance(rendered_prompt, str) or not isinstance(
+                added_special, bool
+            ):
+                raise TypeError(
+                    "the chat formatter did not return a text prompt and "
+                    "boolean added_special flag"
+                )
+            tokenizer = getattr(model, "tokenize", None)
+            if not callable(tokenizer):
+                raise PromptTokenCountError(
+                    "Exact token counting is unavailable for the local "
+                    f"llama.cpp model '{self.model_name}': its selected "
+                    "llama-cpp-python runtime does not expose the native "
+                    "tokenize API. Install a compatible llama-cpp-python "
+                    "runtime; generation was not attempted.",
+                    chat_format=chat_format,
+                )
             prompt_tokens = len(
-                model.tokenize(
-                    formatted.prompt.encode("utf-8"),
-                    add_bos=not formatted.added_special,
+                tokenizer(
+                    rendered_prompt.encode("utf-8"),
+                    add_bos=not added_special,
                     special=True,
                 )
             )
+        except PromptTokenCountError:
+            raise
         except Exception as exc:
-            raise RuntimeError(
-                "Could not count the exact rendered chat-template tokens; "
-                "refusing to generate without a safe context budget."
+            raise PromptTokenCountError(
+                "Exact token counting failed for the local llama.cpp model "
+                f"'{self.model_name}' with chat format '{chat_format}': "
+                f"{type(exc).__name__}: {exc}. Check that the GGUF chat "
+                "template and llama-cpp-python runtime are compatible; "
+                "generation was not attempted.",
+                chat_format=chat_format,
             ) from exc
 
         return {

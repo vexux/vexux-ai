@@ -4,6 +4,8 @@ import re
 
 
 class FakeProvider:
+    context_window = 8192
+
     def __init__(self, model_name: str = "fake-model"):
         self._name = "fake"
         self.model_name = model_name
@@ -15,6 +17,21 @@ class FakeProvider:
     @property
     def metadata(self) -> dict[str, str]:
         return {"provider": self.name, "model": self.model_name, "runtime_mode": "deterministic"}
+
+    def prompt_budget(
+        self,
+        prompt: str,
+        *,
+        max_new_tokens: int,
+    ) -> dict[str, int | bool]:
+        """Count exact UTF-8 bytes for the deterministic fake provider."""
+        prompt_tokens = len(prompt.encode("utf-8"))
+        return {
+            "prompt_tokens": prompt_tokens,
+            "output_tokens": max_new_tokens,
+            "context_window": self.context_window,
+            "fits": prompt_tokens + max_new_tokens <= self.context_window,
+        }
 
     def generate(self, prompt: str, **kwargs) -> str:
         text = prompt or ""

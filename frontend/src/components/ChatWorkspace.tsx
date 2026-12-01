@@ -81,7 +81,7 @@ export default function ChatWorkspace() {
                 ) : (
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>Vexux Investigator</div>
-                    {message.text && <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.text}</div>}
+                    {message.text && <div role={message.response?.success === false ? 'alert' : undefined} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">Answer generation failed</p>}{message.text}</div>}
                     {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
@@ -120,9 +120,10 @@ export default function ChatWorkspace() {
                     {message.response?.rag_retrieval && (
                       <section className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-xs font-bold uppercase text-slate-500">Knowledge Retrieved · RAG Evidence</h3>
+                          <h3 className="text-xs font-bold uppercase text-slate-500">{message.response.success ? 'Knowledge Retrieved · RAG Evidence' : 'Retrieved References · No Answer Generated'}</h3>
                           <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{message.response.rag_retrieval.status.replaceAll('_', ' ')}</span>
                         </div>
+                        {!message.response.success && message.response.rag_retrieval.status === 'retrieved' && <p className="mt-2 text-sm text-amber-800">These references were retrieved as context, but final answer generation failed. They are not a generated answer.</p>}
                         {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Retrieval failed: {message.response.rag_retrieval.error || 'unknown retrieval error'}.</p>}
                         {message.response.rag_retrieval.status === 'no_results' && <p className="mt-2 text-sm text-slate-500">No sufficiently relevant policy context was returned.</p>}
                         {message.response.rag_retrieval.status === 'not_requested' && <p className="mt-2 text-sm text-slate-500">Policy RAG was not requested for this question.</p>}

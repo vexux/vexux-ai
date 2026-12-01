@@ -24,7 +24,14 @@ class ResponseSynthesisError(RuntimeError):
         code = getattr(error, "code", "response_generation_failed")
         details = {
             key: getattr(error, key)
-            for key in ("prompt_tokens", "output_tokens", "context_window")
+            for key in (
+                "prompt_tokens",
+                "output_tokens",
+                "context_window",
+                "provider",
+                "chat_format",
+                "model",
+            )
             if getattr(error, key, None) is not None
         }
         prefix = (
@@ -437,14 +444,24 @@ Final answer:
     ) -> tuple[str, list[tuple[int, int, dict]]]:
         budgeter = getattr(self.model_gateway, "prompt_budget", None)
         if not callable(budgeter):
-            return prompt, ranked_chunks
+            raise ResponseSynthesisError(
+                "Final response generation failed: the model gateway does not "
+                "provide exact prompt-budget validation; generation was not "
+                "attempted.",
+                code="exact_token_count_unavailable",
+            )
 
         had_retrieved_chunks = bool(ranked_chunks)
         selected = list(ranked_chunks)
         while True:
             budget = budgeter(prompt, max_new_tokens=max_new_tokens)
             if budget is None:
-                return prompt, selected
+                raise ResponseSynthesisError(
+                    "Final response generation failed: the model gateway did "
+                    "not return a validated exact prompt budget; generation "
+                    "was not attempted.",
+                    code="exact_token_count_unavailable",
+                )
             if budget.get("fits") is True:
                 if had_retrieved_chunks and not selected:
                     raise self._context_limit_error(

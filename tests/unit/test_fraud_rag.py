@@ -18,6 +18,7 @@ from evaluation.rag import (
     KNOWLEDGE_DIR,
     evaluate_rag,
 )
+from tests.prompt_budget import ExactBudgetMixin as ExactBudgetGateway
 from rag.chunker import TextChunker
 from rag.loader import DocumentLoader
 from rag.pipeline import RAGPipeline
@@ -143,7 +144,7 @@ def test_unrelated_query_returns_no_context_and_synthesizes_no_answer():
 
 
 def test_no_context_cannot_be_overridden_by_a_model_fallback():
-    class Gateway:
+    class Gateway(ExactBudgetGateway):
         def generate(self, prompt, **kwargs):
             raise AssertionError("No-context must not trigger a model-generated fallback.")
 
@@ -164,7 +165,7 @@ def test_no_context_cannot_be_overridden_by_a_model_fallback():
 def test_complex_fraud_synthesis_preserves_observations_and_limits_inference():
     from apps.fraud.domain import FraudQueryAggregateResult, FraudQueryResult
 
-    class Gateway:
+    class Gateway(ExactBudgetGateway):
         def __init__(self):
             self.prompt = None
 
@@ -317,7 +318,7 @@ def test_end_to_end_generated_answers_are_copied_from_retrieved_context():
         ),
     )
 
-    class ContextCopyingGateway:
+    class ContextCopyingGateway(ExactBudgetGateway):
         def __init__(self, query, source, claim):
             self.query = query
             self.source = source
@@ -357,7 +358,7 @@ def test_end_to_end_generated_answers_are_copied_from_retrieved_context():
 
 
 def test_rag_answer_runs_retrieval_then_configured_model_gateway():
-    class Gateway:
+    class Gateway(ExactBudgetGateway):
         def __init__(self):
             self.prompt = None
 
@@ -419,7 +420,7 @@ def test_customer_transaction_query_does_not_call_rag():
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
-        class SynthesisGateway:
+        class SynthesisGateway(ExactBudgetGateway):
             def generate(self, prompt, **_kwargs):
                 assert "T1001" in prompt
                 return "The recorded transaction is T1001."
@@ -465,7 +466,7 @@ def test_rag_evaluation_covers_retrieval_and_routing_cases():
 
 
 def test_response_synthesizer_uses_only_retrieved_source_metadata_for_citation():
-    class Gateway:
+    class Gateway(ExactBudgetGateway):
         def generate(self, prompt, **kwargs):
             assert "Never derive or change a domain assessment" in prompt
             return "A shared device is an investigative lead."
@@ -668,6 +669,13 @@ def test_agent_returns_failed_response_when_provider_context_budget_is_exceeded(
     from models.providers.llama_cpp import PromptContextLimitError
 
     class FailingGateway:
+        def prompt_budget(self, _prompt, *, max_new_tokens):
+            raise PromptContextLimitError(
+                prompt_tokens=5012,
+                output_tokens=min(max_new_tokens, 256),
+                context_window=2048,
+            )
+
         def generate(self, _prompt, **_kwargs):
             raise PromptContextLimitError(
                 prompt_tokens=5012,
@@ -701,3 +709,53 @@ def test_agent_returns_failed_response_when_provider_context_budget_is_exceeded(
         "output_tokens": 256,
         "context_window": 2048,
     }
+
+
+def test_agent_preserves_retrieval_but_returns_no_answer_when_exact_count_fails():
+    from models.providers.llama_cpp import PromptTokenCountError
+
+    class FailingGateway:
+        def __init__(self):
+            self.generated = False
+
+        def prompt_budget(self, _prompt, *, max_new_tokens):
+            raise PromptTokenCountError(
+                "Exact token counting failed for local llama.cpp model "
+                "'Qwen3-1.7B-Q4_K_M.gguf' with chat format "
+                "'chat_template.default': AttributeError: unavailable renderer. "
+                "Generation was not attempted.",
+                chat_format="chat_template.default",
+            )
+
+        def generate(self, _prompt, **_kwargs):
+            self.generated = True
+            return "This answer must not be used."
+
+    gateway = FailingGateway()
+    with create_demo_agent() as agent:
+        agent.execution_manager.retrieval.retrieve = lambda *_args, **_kwargs: [
+            {
+                "document": "Shared-device investigative guidance.",
+                "score": 0.9,
+                "source": "shared_device_guidelines.md",
+                "title": "Corroboration and assessment",
+                "chunk_index": 1,
+            }
+        ]
+        agent.response_synthesizer.model_gateway = gateway
+        response = agent.run(
+            "What does shared-device activity indicate?",
+            user_id="investigator",
+        )
+
+    assert response.success is False
+    assert response.output is None
+    assert "chat_template.default" in response.error
+    assert "Generation was not attempted." in response.error
+    assert response.metadata["response_error"]["code"] == (
+        "exact_token_count_unavailable"
+    )
+    assert gateway.generated is False
+    assert len(response.trace) == 1
+    assert response.trace[0].success is True
+    assert response.trace[0].output["context_found"] is True

@@ -2,6 +2,8 @@ from decimal import Decimal
 
 import pytest
 
+from tests.prompt_budget import ExactBudgetMixin
+
 from agent.execution_manager import ExecutionManager
 from apps.fraud.investigation import FraudInvestigationService
 from apps.fraud.policy import FraudPolicy
@@ -549,7 +551,7 @@ def test_show_transactions_uses_model_for_grounded_final_synthesis():
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
-        class SynthesisGateway:
+        class SynthesisGateway(ExactBudgetMixin):
             prompt = None
 
             def generate(self, prompt, **_kwargs):
@@ -578,7 +580,7 @@ def test_show_transactions_uses_model_for_grounded_final_synthesis():
 def test_why_high_risk_synthesizes_without_changing_deterministic_assessment():
     from apps.fraud.demo import create_demo_agent
 
-    class SynthesisGateway:
+    class SynthesisGateway(ExactBudgetMixin):
         prompt = None
 
         def generate(self, prompt, **_kwargs):
@@ -612,7 +614,7 @@ def test_other_obvious_fraud_queries_execute_without_model(query, expected):
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
-        class SynthesisGateway:
+        class SynthesisGateway(ExactBudgetMixin):
             def generate(self, prompt, **_kwargs):
                 assert expected in prompt
                 return f"Grounded result includes {expected}."

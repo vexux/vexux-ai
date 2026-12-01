@@ -12,6 +12,7 @@ from core.model_gateway.gateway import ModelGateway
 from models.providers.llama_cpp import (
     LlamaCppProvider,
     PromptContextLimitError,
+    PromptTokenCountError,
 )
 
 
@@ -22,9 +23,16 @@ class MockLlama:
             "choices": [{"message": {"content": "local response"}}]
         }
         self.calls = []
-        self.chat_format = "mock"
-        self.chat_handler = self._format_chat
-        self._chat_handlers = {}
+        self.rendered_prompts = []
+        self.chat_format = "chat_template.default"
+        self.chat_handler = None
+        chat_formatter = self._format_chat
+
+        def chat_completion_handler(*, llama, messages, **_kwargs):
+            formatted = chat_formatter(messages=messages)
+            return {"prompt": formatted.prompt}
+
+        self._chat_handlers = {self.chat_format: chat_completion_handler}
 
     @staticmethod
     def _format_chat(*, messages, **_kwargs):
@@ -44,6 +52,8 @@ class MockLlama:
 
     def create_chat_completion(self, **kwargs):
         self.calls.append(kwargs)
+        formatted = self._format_chat(messages=kwargs["messages"])
+        self.rendered_prompts.append(formatted.prompt)
         return self.response
 
 
@@ -121,6 +131,7 @@ def test_llama_provider_budget_counts_rendered_chat_prompt_and_reserves_output(
     )
 
     budget = provider.prompt_budget("A short prompt", max_new_tokens=100)
+    assert instances[0].calls == []
     assert budget["prompt_tokens"] == len(
         instances[0].tokenize(
             instances[0]._format_chat(
@@ -153,6 +164,62 @@ def test_llama_provider_rejects_context_overflow_before_generation(
     assert error.value.prompt_tokens > 0
     assert error.value.output_tokens == 16
     assert error.value.context_window == 64
+    assert instances[0].calls == []
+
+
+def test_llama_provider_reports_chat_template_render_failure_precisely(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    provider = LlamaCppProvider(model_file(tmp_path))
+    model = provider._get_model()
+
+    def chat_formatter(*, messages):
+        raise ValueError("unsupported template operation")
+
+    def handler(*, llama, messages, **_kwargs):
+        return chat_formatter(messages=messages)
+
+    model._chat_handlers[model.chat_format] = handler
+
+    with pytest.raises(PromptTokenCountError, match="Exact token counting failed") as error:
+        provider.prompt_budget("A prompt")
+
+    assert error.value.provider == "llama_cpp"
+    assert error.value.chat_format == "chat_template.default"
+    assert isinstance(error.value.__cause__, ValueError)
+    assert "unsupported template operation" in str(error.value)
+    assert instances[0].calls == []
+
+
+def test_llama_provider_rejects_chat_handler_without_render_only_formatter(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    provider = LlamaCppProvider(model_file(tmp_path))
+    model = provider._get_model()
+    model._chat_handlers[model.chat_format] = lambda **_kwargs: {"choices": []}
+
+    with pytest.raises(
+        PromptTokenCountError,
+        match="does not expose a render-only formatter",
+    ):
+        provider.prompt_budget("A prompt")
+
+    assert instances[0].calls == []
+
+
+def test_llama_provider_rejects_missing_native_tokenizer_without_generation(
+    monkeypatch, tmp_path
+):
+    instances = install_llama_mock(monkeypatch)
+    provider = LlamaCppProvider(model_file(tmp_path))
+    model = provider._get_model()
+    model.tokenize = None
+
+    with pytest.raises(PromptTokenCountError, match="does not expose the native tokenize API"):
+        provider.prompt_budget("A prompt")
+
     assert instances[0].calls == []
 
 
@@ -329,3 +396,82 @@ def test_llama_provider_integrates_with_model_gateway(
     assert budget["output_tokens"] == 12
     assert budget["fits"] is True
     assert instances[0].calls[0]["messages"][1]["content"] == "Gateway prompt"
+
+
+def test_llama_provider_synthesizes_retrieved_rag_evidence_after_exact_count(
+    monkeypatch, tmp_path
+):
+    from agent.response_synthesizer import ResponseSynthesizer
+    from core.contracts.observation import Observation
+
+    instances = install_llama_mock(monkeypatch)
+    gateway = ModelGateway(
+        LlamaCppProvider(
+            model_file(tmp_path),
+            n_ctx=1024,
+            max_new_tokens=64,
+        )
+    )
+    response = ResponseSynthesizer(gateway).synthesize(
+        "What does shared-device activity indicate?",
+        [
+            Observation(
+                success=True,
+                output={
+                    "query": "What does shared-device activity indicate?",
+                    "context_found": True,
+                    "results": [
+                        {
+                            "document": (
+                                "A shared device is an investigative lead. "
+                                "Corroborate it with independent evidence."
+                            ),
+                            "score": 0.9,
+                            "source": "shared_device_guidelines.md",
+                            "title": "Corroboration and assessment",
+                            "chunk_index": 1,
+                        }
+                    ],
+                },
+                metadata={"capability": "retrieval"},
+            )
+        ],
+    )
+
+    assert response.startswith("local response")
+    assert response.endswith(
+        "Sources:\n- shared_device_guidelines.md — "
+        "Corroboration and assessment (chunk 1)"
+    )
+    assert len(instances[0].calls) == 1
+    assert len(instances[0].rendered_prompts) == 1
+    assert "A shared device is an investigative lead." in (
+        instances[0].calls[0]["messages"][1]["content"]
+    )
+
+
+def test_gateway_reports_provider_specific_budget_unsupported_without_generation():
+    from core.model_gateway.gateway import PromptBudgetUnavailableError
+    from models.providers.ollama import OllamaProvider
+
+    class Client:
+        def __init__(self):
+            self.calls = []
+
+        def chat(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"message": {"content": "must not be generated"}}
+
+    client = Client()
+    gateway = ModelGateway(
+        OllamaProvider(model_name="local-qwen", client=client)
+    )
+
+    with pytest.raises(
+        PromptBudgetUnavailableError,
+        match="provider 'ollama' \\(model 'local-qwen'\\)",
+    ) as error:
+        gateway.prompt_budget("A prompt", max_new_tokens=32)
+
+    assert error.value.code == "exact_token_count_unavailable"
+    assert client.calls == []

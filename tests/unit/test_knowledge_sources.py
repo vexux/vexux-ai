@@ -16,6 +16,7 @@ from core.knowledge.sql_source import SQLKnowledgeSource
 from core.knowledge.api_documentation_source import APIDocumentationKnowledgeSource
 from core.tools.registry import ToolRegistry
 from rag.knowledge_source import RAGKnowledgeSource
+from tests.prompt_budget import ExactBudgetMixin
 
 
 class FakeKnowledgeSource:
@@ -151,7 +152,7 @@ def test_unknown_or_failing_knowledge_source_is_controlled_failure():
 
 
 def test_agent_retrieval_task_uses_default_registered_source():
-    class Gateway:
+    class Gateway(ExactBudgetMixin):
         def generate(self, prompt, **kwargs):
             if "structured planning component" in prompt:
                 return json.dumps({"tasks": [{
@@ -209,7 +210,7 @@ def test_planner_validates_explicit_registered_knowledge_source():
     sources = KnowledgeSourceRegistry()
     sources.register(source)
 
-    class Gateway:
+    class Gateway(ExactBudgetMixin):
         def __init__(self, response):
             self.response = response
             self.prompts = []
@@ -230,7 +231,7 @@ def test_planner_validates_explicit_registered_knowledge_source():
 
 
 def test_grounded_retrieval_response_has_source_attribution():
-    class Gateway:
+    class Gateway(ExactBudgetMixin):
         def generate(self, prompt, **kwargs):
             return "Grounded answer"
 

@@ -14,9 +14,10 @@ from core.contracts.progress import ProgressEvent, ProgressReporter
 from core.policy.default import DefaultPolicy
 from core.tools.registry import ToolRegistry
 from core.workflows.registry import WorkflowRegistry
+from tests.prompt_budget import ExactBudgetMixin
 
 
-class _Gateway:
+class _Gateway(ExactBudgetMixin):
     def __init__(self, responses=()):
         self.responses = list(responses)
         self.prompts = []
