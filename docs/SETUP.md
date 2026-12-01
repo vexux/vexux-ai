@@ -76,14 +76,12 @@ With no credential overrides, the local demo accounts are:
 | Role | Username | Password |
 | --- | --- | --- |
 | Admin | `admin` | `admin123` |
-| Analyst | `analyst` | `analyst123` |
 | Support | `support` | `support123` |
 
 These are synthetic proof-of-concept credentials only, not company accounts;
 never use demo authentication for production. You can override each username
 and password through `VEXUX_DEMO_ADMIN_USERNAME`,
-`VEXUX_DEMO_ADMIN_PASSWORD`, `VEXUX_DEMO_ANALYST_USERNAME`,
-`VEXUX_DEMO_ANALYST_PASSWORD`, `VEXUX_DEMO_SUPPORT_USERNAME`, and
+`VEXUX_DEMO_ADMIN_PASSWORD`, `VEXUX_DEMO_SUPPORT_USERNAME`, and
 `VEXUX_DEMO_SUPPORT_PASSWORD`. Keep private overrides in the ignored local
 `.env` or process environment and do not commit real secrets. Passwords must
 be at least 8 characters and at most 256 characters. The API derives salted
@@ -105,10 +103,10 @@ identity integration and must not be used beyond a controlled local demo.
 The accounts are synthetic:
 
 - Admin: investigator role, global access to synthetic customer IDs, dashboard
-  and audit-read scopes.
-- Analyst: investigator role, access only to C1001 and C1002.
-- Support: status-read only; it cannot run investigations or access the
-  dashboard.
+  and audit-read scopes, plus private conversation history.
+- Support: status-read, general conversation, and approved policy-reference
+  access. Customer-specific fraud evidence, dashboard data, and investigation
+  workflows remain restricted.
 
 Sessions are opaque, random, server-side in-memory records with a configurable
 expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
@@ -119,6 +117,15 @@ session-bound CSRF cookie and `X-CSRF-Token` header, plus a local frontend
 URL is `http://localhost:8000`) so browser cookie same-site rules apply.
 Sessions are invalidated on logout and expire, but are not shared across
 multiple API worker processes and are lost when the process restarts.
+
+Conversations are stored in the existing SQLite file selected by
+`OBSERVABILITY_DB_PATH`, keyed by a SHA-256 digest of the authenticated
+username/subject. Admin and Support histories are isolated server-side and
+persist across logout/login and backend restarts while that database file is
+preserved. Existing unowned browser `localStorage` conversations are not
+imported because they have no trustworthy owner identity. A conversation that
+is deleted while a request is running cannot be recreated by that request's
+later response.
 
 The frontend login page lists configured usernames and synthetic permission
 descriptions, but never contains or displays passwords. When demo mode is off,

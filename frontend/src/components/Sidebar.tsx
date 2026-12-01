@@ -15,6 +15,7 @@ interface Props {
   onLogout: () => void
   canInvestigate: boolean
   canReadDashboard: boolean
+  conversationsLoading: boolean
 }
 
 export default function Sidebar({
@@ -28,6 +29,7 @@ export default function Sidebar({
   onLogout,
   canInvestigate,
   canReadDashboard,
+  conversationsLoading,
 }: Props) {
   const [menuConversationId, setMenuConversationId] = useState<string | null>(null)
   const [editingConversationId, setEditingConversationId] = useState<string | null>(null)
@@ -66,7 +68,7 @@ export default function Sidebar({
       </nav>
       {canInvestigate && (
         <>
-          <button aria-label="New investigation conversation" title="New investigation conversation" onClick={onNewConversation} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
+          <button aria-label="New investigation conversation" title="New investigation conversation" onClick={onNewConversation} disabled={conversationsLoading} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
             <p className="hidden px-3 pb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:block">Conversations</p>
             <div className="space-y-1">

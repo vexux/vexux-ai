@@ -3674,3 +3674,102 @@ Validation results
   browser session expired and redirected back to login.
 - `git diff --check` passed. No dependencies were installed; no commit or push
   was made.
+
+Admin/Support Cleanup and Persistent Conversation Ownership
+==========================================================
+Date: 2026-12-01
+
+Scope and findings
+------------------
+- Removed the Analyst demo identity. The supported local synthetic accounts
+  are Admin (`admin` / `admin123`) and Support (`support` / `support123`),
+  subject to explicit `VEXUX_AUTH_MODE=demo` opt-in and local/demo environment
+  validation. Credentials remain development-only and are not company
+  identities.
+- Support retains status access and can use general conversation and approved
+  policy-reference workflows. It has no customer scopes, dashboard access, or
+  workflow execution permission. API query checks reject customer-specific
+  requests before fraud composition; the application fraud policy continues
+  to deny customer/fraud graph, SQL, and non-RAG knowledge sources.
+- Admin and Support conversations were browser-only and shared the same
+  unowned `localStorage` key before this change. Such records cannot be
+  safely attributed to an authenticated identity and are deliberately not
+  imported.
+- Added owner-scoped conversation persistence in the existing SQLite file
+  selected by `OBSERVABILITY_DB_PATH`. The owner key is a SHA-256 digest of
+  the normalized trusted ASGI subject, not a role, session token, request-body
+  identity, or browser storage key. Reads, writes, renames, message appends,
+  updates, and deletes all filter by that server-derived owner. Unknown or
+  other-owner IDs return 404.
+- Deleting the final conversation creates a fresh empty record atomically.
+  A late response for a deleted conversation receives 404 and cannot
+  recreate it; responses to another surviving conversation remain associated
+  with their request ID.
+- Conversations survive logout/login and backend restart as long as the
+  configured SQLite file remains available. Authentication sessions remain
+  process-local and are intentionally lost on backend restart.
+- The prior Admin/Support login or session failure was not available as a
+  reproducible browser trace. Automated tests confirm login, current-session
+  retrieval, logout, and re-login for both accounts. Browser-level login and
+  session behavior was not verified in this run.
+
+Files changed
+-------------
+- `.env.example`, `core/config.py`, `api/authentication.py`,
+  `api/security.py`, and `apps/fraud/policy.py`: remove Analyst configuration,
+  add conversation scopes, identify owners from trusted subjects, and allow
+  Support policy-only access while denying customer-specific access.
+- `api/conversation_store.py` (new) and `api/main.py`: persist conversations
+  in the existing SQLite file and add authenticated, owner-filtered CRUD,
+  title, and message endpoints.
+- `frontend/src/api.ts`, `frontend/src/conversations.tsx`,
+  `frontend/src/App.tsx`, `frontend/src/components/ChatWorkspace.tsx`,
+  `frontend/src/components/LoginPage.tsx`, and
+  `frontend/src/components/Sidebar.tsx`: use authenticated persistence,
+  reset state when the authenticated subject changes, remove Analyst UI, and
+  present Support’s policy-focused workspace.
+- `docs/SETUP.md` and `docs/ARCHITECTURE.md`: document current roles,
+  persistence, ownership, and session limitations.
+- `tests/unit/test_demo_auth.py`, `tests/unit/test_fraud_workflow.py`, and
+  `tests/unit/test_conversation_ownership.py` (new): cover two-role auth,
+  Support restrictions, cross-owner denial in both directions, persistence
+  across store recreation, logout/login continuity, last-conversation
+  replacement, title behavior, unauthorized access before store use, and
+  pending-response deletion/correlation.
+
+Validation
+----------
+- Related authentication, API-security, authorization, fraud-workflow,
+  fraud-RAG, and conversation-ownership suite: **90 passed**. Pytest reported
+  **379 warnings**, consisting of existing `datetime.utcnow()` deprecations
+  and a `TestPolicy` collection warning.
+- Frontend production build (`npm run build`, including `tsc -b`): **passed**.
+- Frontend conversation-state tests: **12 passed, 0 failed**.
+- Production bundle search found no `admin123`, `support123`, `analyst123`,
+  or Analyst references.
+- Pylance reported no diagnostics in the new conversation store, policy,
+  security, authentication, or config files. `api/main.py` had no errors; it
+  reports existing-style `BaseModel.dict()` deprecation and unused-symbol
+  warnings.
+- `git diff --check`: **passed**.
+- Local API startup succeeded on a temporary port and temporary SQLite file.
+  Browser authentication was not verified: the default API port was reserved
+  by another local process and the available Vite ports conflicted with the
+  configured local-origin/CSRF allowlist. No source allowlist was broadened
+  to work around that restriction.
+- No real local-model/RAG inference was executed. Automated tests and source
+  inspection do not establish that a real model produced a Support policy
+  answer.
+- No dependencies were installed; no commit or push was made.
+
+Remaining limitations
+---------------------
+- Sessions remain in process memory; multi-worker deployments do not share
+  sessions, and a backend restart requires a new login. Conversation records
+  persist independently in the configured SQLite file.
+- Conversation history is not encrypted by this feature and inherits the
+  filesystem/database protection of `OBSERVABILITY_DB_PATH`.
+- Existing unowned `localStorage` conversations are intentionally abandoned
+  rather than migrated to Admin or Support.
+- Support’s policy-answer quality and real model availability require a
+  permitted local runtime and a successful end-to-end inference check.

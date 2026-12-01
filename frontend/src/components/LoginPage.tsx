@@ -6,8 +6,7 @@ import { useAuth } from '../auth'
 const demoAccountShortcuts = import.meta.env.DEV
   ? [
       { label: 'Admin', username: 'admin', password: 'admin123', description: 'Global demo access' },
-      { label: 'Analyst', username: 'analyst', password: 'analyst123', description: 'C1001 and C1002' },
-      { label: 'Support', username: 'support', password: 'support123', description: 'System status only' },
+      { label: 'Support', username: 'support', password: 'support123', description: 'Policy guidance and conversations' },
     ]
   : []
 
@@ -110,7 +109,7 @@ export default function LoginPage() {
                 </>
               )}
               <p className="mt-3 text-xs leading-5">
-                Admin: global synthetic access. Analyst: C1001 and C1002. Support: system status only.
+                Admin: global synthetic access. Support: general policy guidance and conversations; customer-specific evidence is restricted.
               </p>
             </div>
           </>

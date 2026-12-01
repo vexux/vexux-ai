@@ -26,6 +26,10 @@ authentication middleware to populate `scope["user"]` and `scope["auth"]`;
 request-body `user_id` is not an authority. Customer reads require trusted
 customer scopes, while dashboard and audit-trace routes require their own
 privileged scopes. Conversation history is never an authorization input.
+The HTTP conversation API persists user-owned histories in the existing
+`OBSERVABILITY_DB_PATH` SQLite file. Ownership is derived from the trusted
+authenticated subject, hashed before storage, and enforced in every query;
+browser `localStorage` is not used as an ownership boundary.
 
 The fraud investigation runner is an application composition that injects
 resources, identities, and policy into this platform boundary; those concepts

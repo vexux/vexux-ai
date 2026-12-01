@@ -6,6 +6,7 @@ import logging
 import inspect
 import re
 from dataclasses import asdict
+from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Literal, Optional
 import uuid
@@ -16,6 +17,12 @@ from pydantic import BaseModel, Field
 
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from api.security import get_investigator_principal, get_status_principal
+from api.conversation_store import (
+    ConversationConflictError,
+    ConversationLimitError,
+    ConversationNotFoundError,
+    SQLiteConversationStore,
+)
 from api.authentication import (
     DemoAuthenticationMiddleware,
     DemoAuthConfigurationError,
@@ -51,6 +58,7 @@ from apps.fraud.identifiers import (
     extract_unsupported_identifiers,
 )
 from core.context.follow_up import interpret_follow_up
+from apps.fraud.policy import is_support_customer_data_request
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +126,26 @@ class AuthConfigResponse(BaseModel):
     demo_enabled: bool
     synthetic_identities: list[str]
     demo_shortcuts_enabled: bool
+
+
+class ConversationMessagePayload(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    role: Literal["user", "assistant"]
+    text: Optional[str] = Field(default=None, max_length=100_000)
+    response: Optional[dict[str, Any]] = None
+
+
+class ConversationPayload(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=200)
+    titleManuallySet: bool = False
+    createdAt: str = Field(min_length=1, max_length=64)
+    updatedAt: str = Field(min_length=1, max_length=64)
+    messages: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
 
 
 class FraudInvestigationResponse(BaseModel):
@@ -197,7 +225,56 @@ def get_real_agent():
     return create_real_agent()
 
 
+def get_conversation_store() -> SQLiteConversationStore:
+    """Use the existing application SQLite file for persistent conversations."""
+    return SQLiteConversationStore(get_config().observability_db_path)
+
+
 _session_customer_ids: dict[tuple[str, str], tuple[str, str]] = {}
+
+
+def _conversation_owner_id(principal: AuthenticatedPrincipal) -> str:
+    return hashlib.sha256(
+        f"vexux-conversation-owner:{principal.identity_key}".encode("utf-8")
+    ).hexdigest()
+
+
+def _conversation_dict(payload: ConversationPayload) -> dict[str, Any]:
+    data = (
+        payload.model_dump()
+        if hasattr(payload, "model_dump")
+        else payload.dict()
+    )
+    data["title"] = " ".join(data["title"].split())
+    if not data["title"]:
+        raise HTTPException(status_code=422, detail="Conversation title cannot be blank.")
+    if len(data["messages"]) > 100:
+        raise HTTPException(status_code=422, detail="Conversation exceeds the message limit.")
+    return data
+
+
+def _require_support_query_access(
+    principal: AuthenticatedPrincipal, query: str
+) -> None:
+    if principal.actor_id == "support_user" and is_support_customer_data_request(query):
+        raise HTTPException(
+            status_code=403,
+            detail="Support cannot access customer-specific fraud evidence.",
+        )
+
+
+def _conversation_store_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, ConversationNotFoundError):
+        return HTTPException(status_code=404, detail="Conversation not found.")
+    if isinstance(exc, ConversationConflictError):
+        return HTTPException(status_code=409, detail="Conversation ID already exists.")
+    if isinstance(exc, ConversationLimitError):
+        return HTTPException(status_code=409, detail=str(exc))
+    logger.exception("api.conversation.persistence_error", exc_info=exc)
+    return HTTPException(
+        status_code=503,
+        detail="Conversation storage is unavailable.",
+    )
 
 
 def _serialize_response(response: AgentResponse) -> AgentRunResponse:
@@ -310,17 +387,11 @@ def auth_configuration():
             enabled
             and config.admin_username == "admin"
             and config.admin_password == "admin123"
-            and config.analyst_username == "analyst"
-            and config.analyst_password == "analyst123"
             and config.support_username == "support"
             and config.support_password == "support123"
         ),
         synthetic_identities=(
-            [
-                config.admin_username,
-                config.analyst_username,
-                config.support_username,
-            ]
+            [config.admin_username, config.support_username]
             if enabled
             else []
         ),
@@ -388,14 +459,157 @@ def demo_logout(
     return {"logged_out": True}
 
 
+@app.get("/api/v1/conversations", response_model=list[ConversationPayload])
+def list_conversations(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:read")
+    try:
+        return store.ensure_for_owner(_conversation_owner_id(principal))
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/conversations",
+    response_model=ConversationPayload,
+    status_code=201,
+)
+def create_conversation(
+    payload: ConversationPayload,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:write")
+    data = _conversation_dict(payload)
+    try:
+        return store.create_for_owner(
+            _conversation_owner_id(principal),
+            data,
+        )
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.get(
+    "/api/v1/conversations/{conversation_id}",
+    response_model=ConversationPayload,
+)
+def get_conversation(
+    conversation_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:read")
+    try:
+        return store.get_for_owner(_conversation_owner_id(principal), conversation_id)
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.put(
+    "/api/v1/conversations/{conversation_id}",
+    response_model=ConversationPayload,
+)
+def update_conversation(
+    conversation_id: str,
+    payload: ConversationPayload,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:write")
+    if payload.id != conversation_id:
+        raise HTTPException(status_code=422, detail="Conversation ID does not match the URL.")
+    data = _conversation_dict(payload)
+    try:
+        return store.update_for_owner(
+            _conversation_owner_id(principal),
+            conversation_id,
+            data,
+        )
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.patch(
+    "/api/v1/conversations/{conversation_id}/title",
+    response_model=ConversationPayload,
+)
+def rename_conversation(
+    conversation_id: str,
+    payload: ConversationRenameRequest,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:write")
+    title = " ".join(payload.title.split())
+    if not title:
+        raise HTTPException(status_code=422, detail="Conversation title cannot be blank.")
+    try:
+        return store.rename_for_owner(
+            _conversation_owner_id(principal),
+            conversation_id,
+            title,
+            datetime.now(timezone.utc).isoformat(),
+        )
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/conversations/{conversation_id}/messages",
+    response_model=ConversationPayload,
+)
+def append_conversation_message(
+    conversation_id: str,
+    payload: ConversationMessagePayload,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:write")
+    message = (
+        payload.model_dump(exclude_none=True)
+        if hasattr(payload, "model_dump")
+        else payload.dict(exclude_none=True)
+    )
+    try:
+        return store.append_message_for_owner(
+            _conversation_owner_id(principal),
+            conversation_id,
+            message,
+            datetime.now(timezone.utc).isoformat(),
+        )
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+
+@app.delete(
+    "/api/v1/conversations/{conversation_id}",
+    status_code=204,
+)
+def delete_conversation(
+    conversation_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    principal.require_scope("fraud:conversation:write")
+    try:
+        store.delete_for_owner(_conversation_owner_id(principal), conversation_id)
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+    return Response(status_code=204)
+
+
 @app.post("/api/v1/agent/run", response_model=LegacyAgentRunResponse)
 def run_agent(
     payload: AgentRunRequest,
     request: Request,
     principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
-    agent=Depends(get_agent),
 ):
     principal.require_customer_access(_extract_customer_ids(payload.query, None))
+    _require_support_query_access(principal, payload.query)
+    agent = get_agent()
     logger.info(
         "api.agent.request",
         extra={
@@ -775,6 +989,7 @@ def investigate_fraud(
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
     unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
     principal.require_customer_access(customer_ids)
+    _require_support_query_access(principal, payload.query)
     session_key = (execution_session_id or session_id, actor)
     previous_turn = _session_customer_ids.get(session_key)
     is_explicit_follow_up = bool(

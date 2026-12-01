@@ -7,7 +7,7 @@ from api.authentication import (
     clear_demo_sessions,
     validate_demo_auth_config,
 )
-from api.main import app, get_agent
+from api.main import app
 from core.config import load_auth_config_from_env
 from core.contracts.response import AgentResponse
 
@@ -15,7 +15,6 @@ from core.contracts.response import AgentResponse
 ORIGIN = "http://localhost:5173"
 PASSWORDS = {
     "admin": "unit-admin-password-2026",
-    "analyst": "unit-analyst-password-2026",
     "support": "unit-support-password-2026",
 }
 
@@ -26,7 +25,6 @@ def demo_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("VEXUX_AUTH_MODE", "demo")
     monkeypatch.setenv("APP_ENV", "development")
     monkeypatch.setenv("VEXUX_DEMO_ADMIN_PASSWORD", PASSWORDS["admin"])
-    monkeypatch.setenv("VEXUX_DEMO_ANALYST_PASSWORD", PASSWORDS["analyst"])
     monkeypatch.setenv("VEXUX_DEMO_SUPPORT_PASSWORD", PASSWORDS["support"])
     clear_demo_sessions()
     overrides = app.dependency_overrides.copy()
@@ -87,14 +85,12 @@ def test_demo_mode_is_rejected_for_production_configuration(demo_environment, mo
     monkeypatch.setenv("APP_ENV", "production")
     for variable in (
         "VEXUX_DEMO_ADMIN_PASSWORD",
-        "VEXUX_DEMO_ANALYST_PASSWORD",
         "VEXUX_DEMO_SUPPORT_PASSWORD",
     ):
         monkeypatch.delenv(variable)
     config = load_auth_config_from_env()
 
     assert config.admin_password is None
-    assert config.analyst_password is None
     assert config.support_password is None
     with pytest.raises(ValueError, match="forbidden"):
         validate_demo_auth_config(config)
@@ -107,7 +103,6 @@ def test_demo_mode_is_rejected_for_production_configuration(demo_environment, mo
     ("username", "password", "role"),
     [
         ("admin", "admin123", "admin"),
-        ("analyst", "analyst123", "analyst"),
         ("support", "support123", "support"),
     ],
 )
@@ -116,7 +111,6 @@ def test_builtin_demo_credentials_authenticate_only_in_demo_mode(
 ):
     for variable in (
         "VEXUX_DEMO_ADMIN_PASSWORD",
-        "VEXUX_DEMO_ANALYST_PASSWORD",
         "VEXUX_DEMO_SUPPORT_PASSWORD",
     ):
         monkeypatch.delenv(variable)
@@ -125,7 +119,7 @@ def test_builtin_demo_credentials_authenticate_only_in_demo_mode(
     auth_config = client.get("/api/v1/auth/config")
     assert auth_config.status_code == 200
     assert auth_config.json()["demo_shortcuts_enabled"] is True
-    for default_password in ("admin123", "analyst123", "support123"):
+    for default_password in ("admin123", "support123"):
         assert default_password not in auth_config.text
 
     response = _login(client, username, password)
@@ -144,7 +138,7 @@ def test_auth_config_never_returns_plaintext_credentials(demo_environment):
     assert response.json()["demo_shortcuts_enabled"] is False
     for password in PASSWORDS.values():
         assert password not in response.text
-    for password in ("admin123", "analyst123", "support123"):
+    for password in ("admin123", "support123"):
         assert password not in response.text
 
 
@@ -199,14 +193,12 @@ def test_demo_mode_is_rejected_for_unrecognized_environment(demo_environment, mo
     monkeypatch.setenv("APP_ENV", "staging")
     for variable in (
         "VEXUX_DEMO_ADMIN_PASSWORD",
-        "VEXUX_DEMO_ANALYST_PASSWORD",
         "VEXUX_DEMO_SUPPORT_PASSWORD",
     ):
         monkeypatch.delenv(variable)
     config = load_auth_config_from_env()
 
     assert config.admin_password is None
-    assert config.analyst_password is None
     assert config.support_password is None
     with pytest.raises(ValueError, match="only in local"):
         validate_demo_auth_config(config)
@@ -215,7 +207,7 @@ def test_demo_mode_is_rejected_for_unrecognized_environment(demo_environment, mo
 
 def test_session_expiration_invalidates_cookie(demo_environment, monkeypatch):
     client = _client()
-    assert _login(client, "analyst", PASSWORDS["analyst"]).status_code == 200
+    assert _login(client, "admin", PASSWORDS["admin"]).status_code == 200
     original_time = __import__("api.authentication", fromlist=["time"]).time.time
     monkeypatch.setattr(
         "api.authentication.time.time",
@@ -278,12 +270,12 @@ def test_unauthenticated_protected_request_returns_401_before_composition(
 
 
 def test_admin_has_global_synthetic_customer_access_and_body_user_id_is_ignored(
-    demo_environment
+    demo_environment, monkeypatch
 ):
     client = _client()
     assert _login(client, "admin", PASSWORDS["admin"]).status_code == 200
     agent = RecordingAgent()
-    app.dependency_overrides[get_agent] = lambda: agent
+    monkeypatch.setattr("api.main.get_agent", lambda: agent)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -325,46 +317,19 @@ def test_admin_dashboard_scope_is_authorized_before_data_access(
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("customer_id", ["C1001", "C1002"])
-def test_analyst_can_access_assigned_customers(demo_environment, customer_id):
-    client = _client()
-    assert _login(client, "analyst", PASSWORDS["analyst"]).status_code == 200
-    agent = RecordingAgent()
-    app.dependency_overrides[get_agent] = lambda: agent
-
-    response = client.post(
-        "/api/v1/agent/run",
-        headers=_csrf_headers(client),
-        json={"query": f"Show transactions for {customer_id}"},
-    )
-
-    assert response.status_code == 200
-    assert len(agent.calls) == 1
-
-
-def test_analyst_customer_denial_precedes_fraud_composition(demo_environment, monkeypatch):
-    client = _client()
-    assert _login(client, "analyst", PASSWORDS["analyst"]).status_code == 200
-    calls = []
-    monkeypatch.setattr("api.main.get_real_agent", lambda: calls.append("agent"))
-
-    response = client.post(
-        "/api/v1/fraud/investigate",
-        headers=_csrf_headers(client),
-        json={"query": "Investigate C1003"},
-    )
-
-    assert response.status_code == 403
-    assert calls == []
-
-
-def test_support_has_status_only_and_cannot_execute_investigation(
+def test_support_can_use_general_policy_access_but_not_customer_data(
     demo_environment, monkeypatch
 ):
     client = _client()
     assert _login(client, "support", PASSWORDS["support"]).status_code == 200
     agent_calls = []
-    app.dependency_overrides[get_agent] = lambda: agent_calls.append("agent")
+    recording_agent = RecordingAgent()
+
+    def provide_agent():
+        agent_calls.append("agent")
+        return recording_agent
+
+    monkeypatch.setattr("api.main.get_agent", provide_agent)
     sqlite_calls = []
     monkeypatch.setattr("api.main.get_config", lambda: sqlite_calls.append("sqlite"))
 
@@ -377,6 +342,14 @@ def test_support_has_status_only_and_cannot_execute_investigation(
     assert response.status_code == 403
     assert agent_calls == []
     assert sqlite_calls == []
+
+    policy_query = client.post(
+        "/api/v1/agent/run",
+        headers=_csrf_headers(client),
+        json={"query": "What does the shared-device investigation policy recommend?"},
+    )
+    assert policy_query.status_code == 200
+    assert len(agent_calls) == 1
 
     dashboard = client.get("/api/v1/dashboard/overview")
     assert dashboard.status_code == 403
@@ -414,5 +387,4 @@ def test_authentication_disabled_rejects_demo_login(monkeypatch, tmp_path):
 
     config = load_auth_config_from_env()
     assert config.admin_password is None
-    assert config.analyst_password is None
     assert config.support_password is None

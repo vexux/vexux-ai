@@ -1,94 +1,139 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  appendConversationMessage,
-  createConversation as newConversation,
-  deleteConversation as removeConversation,
-  MAX_CONVERSATIONS,
-  renameConversation as updateConversationTitle,
-  restoreConversationState,
-  type Conversation,
-  type ConversationMessage,
-  type ConversationSnapshot,
-} from './conversationState'
+  appendConversationRecordMessage,
+  createConversationRecord,
+  deleteConversationRecord,
+  getConversations,
+  renameConversationRecord,
+} from './api'
+import { createConversation as makeConversation, type Conversation, type ConversationMessage } from './conversationState'
 export type { Conversation, ConversationMessage } from './conversationState'
 
 interface ConversationState {
   conversations: Conversation[]
   activeId: string
   activeConversation: Conversation
-  createConversation: () => string
+  isLoading: boolean
+  isReady: boolean
+  error: string | null
+  clearError: () => void
+  createConversation: () => Promise<string | null>
   selectConversation: (id: string) => void
-  renameConversation: (id: string, title: string) => void
-  deleteConversation: (id: string) => void
-  appendMessage: (id: string, message: ConversationMessage) => void
+  renameConversation: (id: string, title: string) => Promise<void>
+  deleteConversation: (id: string) => Promise<void>
+  appendMessage: (id: string, message: ConversationMessage) => Promise<boolean>
 }
 
-const STORAGE_KEY = 'vexux.conversations.v1'
 const ConversationContext = createContext<ConversationState | null>(null)
+const EMPTY_CONVERSATION = makeConversation()
 
 export function ConversationProvider({ children }: { children: ReactNode }) {
-  const restored = useMemo(() => {
-    try {
-      return restoreConversationState(localStorage.getItem(STORAGE_KEY))
-    } catch {
-      return restoreConversationState(null)
-    }
-  }, [])
-  const [snapshot, setSnapshot] = useState<ConversationSnapshot>(restored)
-  const { conversations, activeId } = snapshot
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [activeId, setActiveId] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ conversations: conversations.slice(0, MAX_CONVERSATIONS), activeId }))
-    } catch {
-      // Keep in-memory conversations when browser storage is unavailable or full.
-    }
-  }, [conversations, activeId])
+    let active = true
+    void getConversations()
+      .then((items) => {
+        if (!active) return
+        setConversations(items)
+        setActiveId(items[0]?.id ?? '')
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : 'Conversation lookup failed.')
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => { active = false }
+  }, [])
 
-  const createConversation = useCallback(() => {
-    const conversation = newConversation()
-    setSnapshot((current) => ({
-      conversations: [conversation, ...current.conversations].slice(0, MAX_CONVERSATIONS),
-      activeId: conversation.id,
-    }))
-    return conversation.id
+  const clearError = useCallback(() => setError(null), [])
+
+  const createConversation = useCallback(async () => {
+    const conversation = makeConversation()
+    try {
+      const saved = await createConversationRecord(conversation)
+      setConversations((current) => [saved, ...current].slice(0, 20))
+      setActiveId(saved.id)
+      setError(null)
+      return saved.id
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Conversation creation failed.')
+      return null
+    }
   }, [])
 
   const selectConversation = useCallback((id: string) => {
-    setSnapshot((current) => current.conversations.some((item) => item.id === id)
-      ? { ...current, activeId: id }
-      : current)
+    setActiveId((current) => conversations.some((item) => item.id === id) ? id : current)
+  }, [conversations])
+
+  const renameConversation = useCallback(async (id: string, title: string) => {
+    try {
+      const saved = await renameConversationRecord(id, title)
+      setConversations((current) => current.map((item) => item.id === id ? saved : item))
+      setError(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Conversation rename failed.')
+    }
   }, [])
 
-  const renameConversation = useCallback((id: string, title: string) => {
-    setSnapshot((current) => ({
-      ...current,
-      conversations: updateConversationTitle(current.conversations, id, title),
-    }))
+  const deleteConversation = useCallback(async (id: string) => {
+    const deletingActive = activeId === id
+    try {
+      await deleteConversationRecord(id)
+      const remaining = await getConversations()
+      setConversations(remaining)
+      if (deletingActive) setActiveId(remaining[0]?.id ?? '')
+      setError(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Conversation deletion failed.')
+    }
+  }, [activeId])
+
+  const appendMessage = useCallback(async (id: string, message: ConversationMessage) => {
+    try {
+      const saved = await appendConversationRecordMessage(id, message)
+      setConversations((current) => current.map((item) => item.id === id ? saved : item))
+      setError(null)
+      return true
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Conversation message save failed.')
+      return false
+    }
   }, [])
 
-  const deleteConversation = useCallback((id: string) => {
-    setSnapshot((current) => removeConversation(current.conversations, current.activeId, id))
-  }, [])
-
-  const appendMessage = useCallback((id: string, message: ConversationMessage) => {
-    setSnapshot((current) => ({
-      ...current,
-      conversations: appendConversationMessage(current.conversations, id, message),
-    }))
-  }, [])
-
-  const activeConversation = conversations.find((conversation) => conversation.id === activeId) ?? conversations[0]
+  const activeConversation = conversations.find((conversation) => conversation.id === activeId)
+    ?? conversations[0]
+    ?? EMPTY_CONVERSATION
   const value = useMemo(() => ({
     conversations,
     activeId,
     activeConversation,
+    isLoading,
+    isReady: Boolean(activeId),
+    error,
+    clearError,
     createConversation,
     selectConversation,
     renameConversation,
     deleteConversation,
     appendMessage,
-  }), [conversations, activeId, activeConversation, createConversation, selectConversation, renameConversation, deleteConversation, appendMessage])
+  }), [
+    conversations,
+    activeId,
+    activeConversation,
+    isLoading,
+    error,
+    clearError,
+    createConversation,
+    selectConversation,
+    renameConversation,
+    deleteConversation,
+    appendMessage,
+  ])
   return <ConversationContext.Provider value={value}>{children}</ConversationContext.Provider>
 }
 

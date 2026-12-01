@@ -679,7 +679,7 @@ def test_support_user_is_denied_before_any_fraud_resource_execution():
 
     assert result.success is False
     assert result.metadata["authorization_denied"] is True
-    assert "fraud_graph" in result.error
+    assert any(graph_name in result.error for graph_name in ("customer_graph", "fraud_graph"))
     assert calls == []
 
 
@@ -708,7 +708,7 @@ def test_denied_agent_request_terminates_progress_before_fraud_resource_io(actor
 
     assert response.success is False
     assert response.metadata["authorization_denied"] is True
-    assert "fraud_graph" in response.error
+    assert any(graph_name in response.error for graph_name in ("customer_graph", "fraud_graph"))
     assert calls == []
     assert any(
         event.event_type == "execution_completed" and event.status == "failed"

@@ -151,8 +151,6 @@ class AuthConfig:
     cookie_secure: bool = False
     admin_username: str = "admin"
     admin_password: str | None = field(default=None, repr=False)
-    analyst_username: str = "analyst"
-    analyst_password: str | None = field(default=None, repr=False)
     support_username: str = "support"
     support_password: str | None = field(default=None, repr=False)
 
@@ -212,8 +210,6 @@ def load_auth_config_from_env() -> AuthConfig:
         cookie_secure=_parse_bool(e("VEXUX_AUTH_COOKIE_SECURE")),
         admin_username=credential("VEXUX_DEMO_ADMIN_USERNAME", "admin") or "",
         admin_password=credential("VEXUX_DEMO_ADMIN_PASSWORD", "admin123"),
-        analyst_username=credential("VEXUX_DEMO_ANALYST_USERNAME", "analyst") or "",
-        analyst_password=credential("VEXUX_DEMO_ANALYST_PASSWORD", "analyst123"),
         support_username=credential("VEXUX_DEMO_SUPPORT_USERNAME", "support") or "",
         support_password=credential("VEXUX_DEMO_SUPPORT_PASSWORD", "support123"),
     )

@@ -3,6 +3,52 @@ import re
 from core.policy.default import DefaultPolicy, PolicyDecision
 from apps.fraud.identity import DEFAULT_ACTOR, TRUSTED_ACTORS
 
+_CUSTOMER_ID = re.compile(r"\bC\d{4}\b", re.IGNORECASE)
+_SUPPORT_POLICY_INTENT = re.compile(
+    r"\b(?:policy|guidelines?|guidance|recommendations?|"
+    r"how should|how to|steps to|what should|what does|"
+    r"what are (?:the )?steps|what is|what are|tell me about|"
+    r"information (?:about|on)|can you explain|"
+    r"explain|describe|define|summari[sz]e)\b",
+    re.IGNORECASE,
+)
+_SUPPORT_DIRECT_CUSTOMER_REFERENCE = re.compile(
+    r"\b(?:the|this|that|my|their|his|her|last|latest|recent)\s+"
+    r"(?:customer|account|transactions?|alerts?)\b|"
+    r"\b(?:customer|account|transaction|alert)\s+"
+    r"(?:id|number|record|details?)\b|"
+    r"\b(?:customer|account|transaction|alert)'s\b|"
+    r"\bfor (?:the )?customer\b",
+    re.IGNORECASE,
+)
+_SUPPORT_DATA_ACTION = re.compile(
+    r"\b(?:investigat(?:e|ion|ing)|show|list|retrieve|find|count|"
+    r"get|fetch|review|analyse|analyze|assess|compare|latest|recent)\b",
+    re.IGNORECASE,
+)
+
+
+def is_support_customer_data_request(query: str) -> bool:
+    """Conservatively reject support requests that could retrieve customer data."""
+    if _CUSTOMER_ID.search(query):
+        return True
+
+    normalized = query.strip()
+    has_policy_intent = bool(_SUPPORT_POLICY_INTENT.search(normalized))
+    has_direct_customer_reference = bool(
+        _SUPPORT_DIRECT_CUSTOMER_REFERENCE.search(normalized)
+    )
+    has_data_action = bool(_SUPPORT_DATA_ACTION.search(normalized))
+    has_customer_data_term = bool(
+        re.search(r"\b(?:customer|account|transaction|alert)\w*\b", normalized, re.I)
+    )
+
+    if has_policy_intent and not has_direct_customer_reference:
+        return False
+    if has_direct_customer_reference:
+        return True
+    return has_customer_data_term and (has_data_action or not has_policy_intent)
+
 
 class FraudPolicy(DefaultPolicy):
     """Application-specific policy for fraud investigation resources.
@@ -32,6 +78,33 @@ class FraudPolicy(DefaultPolicy):
             return PolicyDecision(True, policy_name="fraud")
         if security_context.actor_id != context.user_id:
             return PolicyDecision(False, "Authenticated actor identity conflicts with execution context.", "identity")
+
+        if context.user_id == "support_user":
+            capability = task.metadata.get("capability")
+            resource = str(
+                task.metadata.get("resource")
+                or task.metadata.get("workflow")
+                or task.input.get("workflow")
+                or ""
+            ).lower()
+            if capability == "workflow" or resource in {
+                "business_db",
+                "customer_graph",
+                "fraud_graph",
+                "sql",
+            }:
+                return PolicyDecision(
+                    False,
+                    "Support access is limited to general conversation and policy reference material.",
+                    "support_customer_data",
+                )
+            query = task.input.get("query")
+            if isinstance(query, str) and is_support_customer_data_request(query):
+                return PolicyDecision(
+                    False,
+                    "Support cannot access customer-specific fraud evidence.",
+                    "support_customer_data",
+                )
 
         customer_ids: set[str] = set()
 
@@ -73,12 +146,34 @@ class FraudPolicy(DefaultPolicy):
             return actor_decision
         if resource_type == "knowledge_graph":
             denied = self.deny_map.get(resource_type, set())
-            if resource_name in denied or (actor == "support_user" and resource_name == "fraud_graph"):
+            if resource_name in denied or (
+                actor == "support_user"
+                and resource_name in {"customer_graph", "fraud_graph"}
+            ):
+                if actor == "support_user" and resource_name in {
+                    "customer_graph",
+                    "fraud_graph",
+                }:
+                    return PolicyDecision(
+                        False,
+                        "Support cannot access customer_graph or fraud_graph.",
+                        policy_name="fraud",
+                    )
                 return PolicyDecision(
                     False,
                     f"Access to {resource_type}:{resource_name} denied for actor {actor}",
                     policy_name="fraud",
                 )
+        if (
+            actor == "support_user"
+            and resource_type == "knowledge_source"
+            and resource_name != "rag"
+        ):
+            return PolicyDecision(
+                False,
+                f"Access to {resource_type}:{resource_name} denied for actor {actor}",
+                policy_name="fraud",
+            )
         return super().authorize_resource(actor, resource_type, resource_name, action, context)
 
 __all__ = ["FraudPolicy"]

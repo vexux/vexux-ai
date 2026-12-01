@@ -1,4 +1,5 @@
 import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
+import type { Conversation, ConversationMessage } from './conversationState'
 
 const baseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8000'
 let dashboardRequest: Promise<DashboardOverview> | null = null
@@ -7,7 +8,7 @@ let csrfToken: string | null = null
 export interface AuthenticatedUser {
   username: string
   display_name: string
-  role: 'admin' | 'analyst' | 'support' | string
+  role: 'admin' | 'support' | string
   security_role: 'investigator' | 'support'
   scopes: string[]
   synthetic_identity: boolean
@@ -107,6 +108,62 @@ export async function investigate(query: string, sessionId: string) {
     body: JSON.stringify({ query, session_id: sessionId })
   })
   return checkedJson<FraudResponse>(response, 'Backend request failed')
+}
+
+export async function getConversations(): Promise<Conversation[]> {
+  return checkedJson(
+    await request('/api/v1/conversations'),
+    'Conversation lookup failed',
+  )
+}
+
+export async function createConversationRecord(conversation: Conversation): Promise<Conversation> {
+  return checkedJson(
+    await request('/api/v1/conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(conversation),
+    }),
+    'Conversation creation failed',
+  )
+}
+
+export async function renameConversationRecord(
+  conversationId: string,
+  title: string,
+): Promise<Conversation> {
+  return checkedJson(
+    await request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/title`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    }),
+    'Conversation rename failed',
+  )
+}
+
+export async function appendConversationRecordMessage(
+  conversationId: string,
+  message: ConversationMessage,
+): Promise<Conversation> {
+  return checkedJson(
+    await request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(message),
+    }),
+    'Conversation message save failed',
+  )
+}
+
+export async function deleteConversationRecord(conversationId: string): Promise<void> {
+  const response = await request(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok) {
+    await checkedJson<never>(response, 'Conversation deletion failed')
+  }
 }
 
 export async function getSystemStatus(): Promise<SystemStatus> {

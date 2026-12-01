@@ -29,6 +29,14 @@ class AuthenticatedPrincipal:
     scopes: frozenset[str]
 
     @property
+    def identity_key(self) -> str:
+        """Return the stable authenticated subject used to own user data."""
+        subject = self.security_context.claims.get("subject")
+        if not isinstance(subject, str) or not subject.strip():
+            raise HTTPException(status_code=401, detail="Authentication is required.")
+        return subject.strip().casefold()
+
+    @property
     def customer_ids(self) -> frozenset[str]:
         return frozenset(
             match.group(1)
@@ -73,9 +81,12 @@ def get_authenticated_principal(request: Request) -> AuthenticatedPrincipal:
         for scope in getattr(auth, "scopes", ())
         if isinstance(scope, str) and scope
     )
-    actor_id = next(
-        (actor for scope, actor in _ROLE_ACTORS.items() if scope in scopes),
-        None,
+    actor_id = (
+        "support_user"
+        if "fraud:support" in scopes
+        else "investigator"
+        if "fraud:investigator" in scopes
+        else None
     )
     if actor_id is None:
         raise HTTPException(status_code=403, detail="Access is not authorized.")

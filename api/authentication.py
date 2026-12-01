@@ -87,7 +87,6 @@ def validate_demo_auth_config(config: AuthConfig) -> None:
 
     identities = (
         (config.admin_username, config.admin_password, "admin"),
-        (config.analyst_username, config.analyst_password, "analyst"),
         (config.support_username, config.support_password, "support"),
     )
     normalized_usernames = [username.strip().casefold() for username, _, _ in identities]
@@ -122,8 +121,6 @@ def _configured_accounts(config: AuthConfig) -> tuple[DemoAccount, ...]:
     credential_values = (
         config.admin_username,
         config.admin_password or "",
-        config.analyst_username,
-        config.analyst_password or "",
         config.support_username,
         config.support_password or "",
     )
@@ -148,18 +145,8 @@ def _configured_accounts(config: AuthConfig) -> tuple[DemoAccount, ...]:
                     "fraud:dashboard:read",
                     "fraud:audit:read",
                     "fraud:status:read",
-                ),
-            ),
-            (
-                config.analyst_username,
-                config.analyst_password,
-                "Synthetic Analyst",
-                "analyst",
-                (
-                    "fraud:investigator",
-                    "fraud:customer:C1001",
-                    "fraud:customer:C1002",
-                    "fraud:status:read",
+                    "fraud:conversation:read",
+                    "fraud:conversation:write",
                 ),
             ),
             (
@@ -167,7 +154,13 @@ def _configured_accounts(config: AuthConfig) -> tuple[DemoAccount, ...]:
                 config.support_password,
                 "Synthetic Support",
                 "support",
-                ("fraud:support", "fraud:status:read"),
+                (
+                    "fraud:investigator",
+                    "fraud:support",
+                    "fraud:status:read",
+                    "fraud:conversation:read",
+                    "fraud:conversation:write",
+                ),
             ),
         )
         _account_cache = tuple(
