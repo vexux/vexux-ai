@@ -28,10 +28,12 @@ supported `C####` customer identifier convention; other entity identifiers are
 reported as unsupported and are not treated as customers.
 
 Protected API routes require trusted ASGI authentication middleware to populate
-`scope["user"]` and `scope["auth"]`; no authentication provider is configured
-by the application itself. Missing identity returns 401, and missing role,
-customer, dashboard, or audit scopes return 403. The body `user_id` is accepted
-for request compatibility but never selects the security actor. Customer reads
+`scope["user"]` and `scope["auth"]`. The explicit local demo middleware supplies
+this identity only when `VEXUX_AUTH_MODE=demo` is enabled in a local
+environment; it is not a production identity provider. Missing identity
+returns 401, and missing role, customer, dashboard, or audit scopes return 403.
+The body `user_id` is accepted for request compatibility but never selects the
+security actor. Customer reads
 require `fraud:investigator` or `fraud:support` and either a scope such as
 `fraud:customer:C1001` for every requested customer or the privileged
 `fraud:customer:*` scope. The Orchestrator API requires global customer scope.

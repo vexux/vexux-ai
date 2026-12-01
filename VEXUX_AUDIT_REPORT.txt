@@ -3542,3 +3542,65 @@ Files changed
 - `tests/unit/test_multi_task_failure.py`
 - `tests/unit/test_rag_hardening.py`
 - `tests/unit/test_session_memory.py`
+
+Synthetic demo authentication - implementation and verification
+===============================================================
+
+Implementation summary
+----------------------
+- Added an explicitly opt-in local demo authentication mode. It is disabled
+  by default; enabling it requires `VEXUX_AUTH_MODE=demo` and a local,
+  development, demo, or test `APP_ENV`/`ENVIRONMENT`. Production and
+  unrecognized environments are rejected.
+- Added configurable synthetic admin, analyst, and support accounts. Password
+  hashes are derived using salted PBKDF2-HMAC-SHA256 and are never returned by
+  the API. Account passwords are configured through the backend environment,
+  not the frontend.
+- Login, current-session, and logout endpoints use opaque random tokens backed
+  by expiring server-side sessions. Authenticated requests are represented
+  through the existing trusted ASGI identity boundary consumed by
+  `get_authenticated_principal()`. Investigator and status routes enforce
+  their scopes; analyst customer access remains limited to C1001/C1002 and
+  support is limited to status-read access.
+- Cookie-based state-changing requests require a matching CSRF cookie/header
+  and an allowed local frontend origin. The session cookie is HttpOnly and
+  SameSite=Lax; Secure is configurable for local HTTPS.
+- Added frontend login/session/logout handling, authenticated route guards,
+  current-user/role display, and expiration handling. Existing application
+  routes are retained. Setup, architecture, and contract documentation plus
+  `.env.example` describe the opt-in configuration and limitations.
+- No production identity provider, external authentication dependency, or
+  backend conversation API was introduced. No commit or push was made.
+
+Configuration and limitations
+------------------------------
+- Set `VEXUX_AUTH_MODE=demo`, `APP_ENV=development`, and unique configured
+  usernames/passwords for all three synthetic accounts in the local `.env` or
+  process environment. Passwords must be at least 12 characters. The setup
+  guide lists all variable names; secrets should not be committed.
+- Session records are process-local, are lost on restart, and are not shared
+  across multiple API workers. This is a local demonstration mechanism, not a
+  production identity system.
+- The frontend must use a same-site local API origin for cookie behavior.
+  Secure cookies should be enabled when using local HTTPS.
+
+Validation results
+------------------
+- Focused authentication/API/security tests: **72 passed**.
+- Frontend production build: **passed** (`npm --prefix frontend run build`).
+- Pylance diagnostics for `api/authentication.py`: **no diagnostics**.
+  The new test module has only unused-fixture-parameter warnings; the unused
+  import was removed.
+- Browser verification: synthetic admin login succeeded; the dashboard and
+  investigator route rendered with the authenticated synthetic user; sign-out
+  returned to the demo sign-in page. Analyst-specific browser login and
+  customer denial were not exercised in the browser; role and customer-scope
+  denial are covered by automated backend tests.
+- The unfiltered full pytest collection is blocked by absent optional
+  `mistralai` and `datasets` packages in the environment. No dependencies were
+  installed. With those optional test modules excluded and the Mistral-only
+  configuration test deselected, the available suite passed: **580 passed,
+  1 skipped, 1 deselected**.
+- `git diff --check` passed after the report update. The generated
+  `frontend/tsconfig.app.tsbuildinfo` change from the production build was
+  restored; no unrelated backend functionality was changed.

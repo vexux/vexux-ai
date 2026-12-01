@@ -1,8 +1,8 @@
 """Fail-closed identity boundary for API requests.
 
-An upstream ASGI authentication middleware must populate ``scope["user"]``
-and ``scope["auth"]``. This module deliberately does not implement or simulate
-authentication itself.
+An ASGI authentication middleware must populate ``scope["user"]`` and
+``scope["auth"]``. The local demo middleware is implemented separately; this
+module remains the authorization boundary for every protected API route.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 
 from core.contracts.identity import SecurityContext
 
@@ -104,3 +104,19 @@ def get_authenticated_principal(request: Request) -> AuthenticatedPrincipal:
         authentication_method="asgi-authentication",
     )
     return AuthenticatedPrincipal(actor_id, context, scopes)
+
+
+def get_investigator_principal(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+) -> AuthenticatedPrincipal:
+    """Require the investigator capability before route dependencies execute."""
+    principal.require_scope("fraud:investigator")
+    return principal
+
+
+def get_status_principal(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+) -> AuthenticatedPrincipal:
+    """Require the narrowly scoped system-status capability."""
+    principal.require_scope("fraud:status:read")
+    return principal

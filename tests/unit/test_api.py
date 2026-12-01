@@ -226,7 +226,7 @@ def test_session_and_user_id_propagation():
 
 def test_request_body_cannot_select_authenticated_actor():
     app.dependency_overrides[get_authenticated_principal] = lambda: _test_principal(
-        "support_user"
+        "investigator"
     )
     client, fake = client_for(AgentResponse(
         success=True,
@@ -238,13 +238,13 @@ def test_request_body_cannot_select_authenticated_actor():
         "/api/v1/agent/run",
         json={
             "query": "Hello",
-            "user_id": "investigator",
+            "user_id": "support_user",
         },
     )
 
     assert response.status_code == 200
-    assert fake.calls[0]["user_id"] == "support_user"
-    assert response.json()["user_id"] == "support_user"
+    assert fake.calls[0]["user_id"] == "investigator"
+    assert response.json()["user_id"] == "investigator"
 
 
 def test_unhandled_agent_exception_is_generic_500():

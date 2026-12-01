@@ -1,6 +1,7 @@
-import { Activity, Bot, Check, Ellipsis, LayoutDashboard, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Activity, Bot, Check, Ellipsis, LayoutDashboard, LogOut, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink } from 'react-router-dom'
+import type { AuthenticatedUser } from '../api'
 import type { Conversation } from '../conversations'
 
 interface Props {
@@ -10,6 +11,10 @@ interface Props {
   onDeleteConversation: (id: string) => void
   conversations: Conversation[]
   activeId: string
+  currentUser: AuthenticatedUser
+  onLogout: () => void
+  canInvestigate: boolean
+  canReadDashboard: boolean
 }
 
 export default function Sidebar({
@@ -19,6 +24,10 @@ export default function Sidebar({
   onDeleteConversation,
   conversations,
   activeId,
+  currentUser,
+  onLogout,
+  canInvestigate,
+  canReadDashboard,
 }: Props) {
   const [menuConversationId, setMenuConversationId] = useState<string | null>(null)
   const [editingConversationId, setEditingConversationId] = useState<string | null>(null)
@@ -51,97 +60,118 @@ export default function Sidebar({
         <div className="hidden sm:block"><div className="text-sm font-bold text-white">Vexux AI</div><div className="text-[11px] text-slate-400">Fraud Intelligence</div></div>
       </div>
       <nav className="space-y-1">
-        <NavLink aria-label="Dashboard" title="Dashboard" to="/dashboard" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Dashboard</span></NavLink>
-        <NavLink aria-label="AI Investigator" title="AI Investigator" to="/investigator" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Bot className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">AI Investigator</span></NavLink>
+        {canReadDashboard && <NavLink aria-label="Dashboard" title="Dashboard" to="/dashboard" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Dashboard</span></NavLink>}
+        {canInvestigate && <NavLink aria-label="AI Investigator" title="AI Investigator" to="/investigator" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Bot className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">AI Investigator</span></NavLink>}
         <NavLink aria-label="System Status" title="System Status" to="/status" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Activity className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">System Status</span></NavLink>
       </nav>
-      <button aria-label="New investigation conversation" title="New investigation conversation" onClick={onNewConversation} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
-      <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
-        <p className="hidden px-3 pb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:block">Conversations</p>
-        <div className="space-y-1">
-          {conversations.map((conversation) => {
-            const editing = editingConversationId === conversation.id
-            const menuOpen = menuConversationId === conversation.id
-            return (
-              <div key={conversation.id} className="group relative">
-                {editing ? (
-                  <form onSubmit={(event) => saveRename(event, conversation.id)} className="space-y-1">
-                    <div className="flex items-center gap-1">
-                      <input
-                        autoFocus
-                        aria-label={`New title for ${conversation.title}`}
-                        aria-invalid={titleError}
-                        value={titleDraft}
-                        onChange={(event) => { setTitleDraft(event.target.value); setTitleError(false) }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Escape') {
-                            setEditingConversationId(null)
-                            setTitleError(false)
-                          }
-                        }}
-                        className="min-w-0 flex-1 rounded-md border border-slate-600 bg-slate-900 px-2 py-2 text-xs text-white outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
-                      />
-                      <button type="submit" aria-label="Save conversation title" title="Save title" className="rounded p-1.5 text-emerald-300 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400"><Check className="h-4 w-4" /></button>
-                      <button type="button" aria-label="Cancel renaming conversation" title="Cancel" onClick={() => { setEditingConversationId(null); setTitleError(false) }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400"><X className="h-4 w-4" /></button>
-                    </div>
-                    {titleError && <p role="alert" className="px-1 text-[11px] text-rose-300">Title cannot be empty.</p>}
-                  </form>
-                ) : (
-                  <div className="flex items-center">
-                    <button
-                      type="button"
-                      title={conversation.title}
-                      aria-current={conversation.id === activeId ? 'page' : undefined}
-                      onClick={() => onSelectConversation(conversation.id)}
-                      className={`flex min-w-0 flex-1 items-center rounded-lg px-2 py-2 text-left text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 sm:px-3 ${conversation.id === activeId ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`}
-                    >
-                      <span className="hidden truncate sm:block">{conversation.title}</span>
-                      <span className={`mx-auto h-2 w-2 rounded-full sm:hidden ${conversation.id === activeId ? 'bg-blue-400' : 'bg-slate-600'}`} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Actions for ${conversation.title}`}
-                      aria-expanded={menuOpen}
-                      aria-controls={`conversation-menu-${conversation.id}`}
-                      title={`Actions for ${conversation.title}`}
-                      onClick={() => setMenuConversationId(menuOpen ? null : conversation.id)}
-                      className="rounded p-1.5 text-slate-400 opacity-100 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-                    >
-                      <Ellipsis className="h-4 w-4" />
-                    </button>
-                    <div
-                      id={`conversation-menu-${conversation.id}`}
-                      role="group"
-                      aria-label={`Conversation actions for ${conversation.title}`}
-                      hidden={!menuOpen}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Escape') setMenuConversationId(null)
-                      }}
-                      className="absolute right-0 top-full z-20 mt-1 w-40 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => beginRename(conversation)}
-                        className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none"
-                      >
-                        <Pencil className="h-3.5 w-3.5" /> Rename
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { setMenuConversationId(null); onDeleteConversation(conversation.id) }}
-                        className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-rose-300 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" /> Delete
-                      </button>
-                    </div>
+      {canInvestigate && (
+        <>
+          <button aria-label="New investigation conversation" title="New investigation conversation" onClick={onNewConversation} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
+          <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
+            <p className="hidden px-3 pb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:block">Conversations</p>
+            <div className="space-y-1">
+              {conversations.map((conversation) => {
+                const editing = editingConversationId === conversation.id
+                const menuOpen = menuConversationId === conversation.id
+                return (
+                  <div key={conversation.id} className="group relative">
+                    {editing ? (
+                      <form onSubmit={(event) => saveRename(event, conversation.id)} className="space-y-1">
+                        <div className="flex items-center gap-1">
+                          <input
+                            autoFocus
+                            aria-label={`New title for ${conversation.title}`}
+                            aria-invalid={titleError}
+                            value={titleDraft}
+                            onChange={(event) => { setTitleDraft(event.target.value); setTitleError(false) }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Escape') {
+                                setEditingConversationId(null)
+                                setTitleError(false)
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-md border border-slate-600 bg-slate-900 px-2 py-2 text-xs text-white outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
+                          />
+                          <button type="submit" aria-label="Save conversation title" title="Save title" className="rounded p-1.5 text-emerald-300 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400"><Check className="h-4 w-4" /></button>
+                          <button type="button" aria-label="Cancel renaming conversation" title="Cancel" onClick={() => { setEditingConversationId(null); setTitleError(false) }} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400"><X className="h-4 w-4" /></button>
+                        </div>
+                        {titleError && <p role="alert" className="px-1 text-[11px] text-rose-300">Title cannot be empty.</p>}
+                      </form>
+                    ) : (
+                      <div className="flex items-center">
+                        <button
+                          type="button"
+                          title={conversation.title}
+                          aria-current={conversation.id === activeId ? 'page' : undefined}
+                          onClick={() => onSelectConversation(conversation.id)}
+                          className={`flex min-w-0 flex-1 items-center rounded-lg px-2 py-2 text-left text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 sm:px-3 ${conversation.id === activeId ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`}
+                        >
+                          <span className="hidden truncate sm:block">{conversation.title}</span>
+                          <span className={`mx-auto h-2 w-2 rounded-full sm:hidden ${conversation.id === activeId ? 'bg-blue-400' : 'bg-slate-600'}`} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Actions for ${conversation.title}`}
+                          aria-expanded={menuOpen}
+                          aria-controls={`conversation-menu-${conversation.id}`}
+                          title={`Actions for ${conversation.title}`}
+                          onClick={() => setMenuConversationId(menuOpen ? null : conversation.id)}
+                          className="rounded p-1.5 text-slate-400 opacity-100 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                        >
+                          <Ellipsis className="h-4 w-4" />
+                        </button>
+                        <div
+                          id={`conversation-menu-${conversation.id}`}
+                          role="group"
+                          aria-label={`Conversation actions for ${conversation.title}`}
+                          hidden={!menuOpen}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape') setMenuConversationId(null)
+                          }}
+                          className="absolute right-0 top-full z-20 mt-1 w-40 rounded-lg border border-slate-700 bg-slate-900 p-1 shadow-xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => beginRename(conversation)}
+                            className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none"
+                          >
+                            <Pencil className="h-3.5 w-3.5" /> Rename
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setMenuConversationId(null); onDeleteConversation(conversation.id) }}
+                            className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-rose-300 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            )
-          })}
+                )
+              })}
+            </div>
+          </div>
+          <div className="mt-2 hidden px-2 text-[11px] text-slate-500 sm:block">Investigator workspace</div>
+        </>
+      )}
+      <div className="mt-auto border-t border-slate-800 pt-3">
+        <div className="hidden min-w-0 px-2 sm:block">
+          <p className="truncate text-xs font-semibold text-white">{currentUser.display_name}</p>
+          <p className="mt-0.5 truncate text-[11px] capitalize text-slate-400">{currentUser.role} · {currentUser.security_role}</p>
         </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          aria-label="Sign out"
+          title={`Sign out ${currentUser.display_name} (${currentUser.role})`}
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-2 py-2 text-xs font-medium text-slate-300 hover:bg-slate-900 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400 sm:justify-start sm:px-3"
+        >
+          <LogOut className="h-4 w-4 shrink-0" />
+          <span className="sm:hidden" aria-hidden="true">{currentUser.display_name.slice(0, 1)}</span>
+          <span className="hidden sm:inline">Sign out</span>
+        </button>
       </div>
-      <div className="mt-2 hidden px-2 text-[11px] text-slate-500 sm:block">Investigator workspace</div>
     </aside>
   )
 }

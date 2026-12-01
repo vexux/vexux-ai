@@ -141,6 +141,70 @@ class Config:
         )
 
 
+@dataclass(frozen=True)
+class AuthConfig:
+    """Local authentication settings, kept separate from model configuration."""
+
+    mode: str = "disabled"
+    environment: str = "unset"
+    session_ttl_seconds: int = 1800
+    cookie_secure: bool = False
+    admin_username: str = "admin"
+    admin_password: str | None = field(default=None, repr=False)
+    analyst_username: str = "analyst"
+    analyst_password: str | None = field(default=None, repr=False)
+    support_username: str = "support"
+    support_password: str | None = field(default=None, repr=False)
+
+
+def load_auth_config_from_env() -> AuthConfig:
+    """Load synthetic-auth settings without requiring model-provider config."""
+    local_values = _local_env_values()
+
+    def e(name: str) -> Optional[str]:
+        value = os.getenv(name)
+        return value if value is not None else local_values.get(name)
+
+    mode = (e("VEXUX_AUTH_MODE") or "disabled").strip().lower()
+    if mode not in {"disabled", "demo"}:
+        raise ValueError("VEXUX_AUTH_MODE must be 'disabled' or 'demo'.")
+    environment_values = [
+        value.strip().lower()
+        for value in (e("APP_ENV"), e("ENVIRONMENT"))
+        if value and value.strip()
+    ]
+    if any(value in {"prod", "production"} for value in environment_values):
+        environment = "production"
+    elif any(
+        value not in {"development", "local", "demo", "test"}
+        for value in environment_values
+    ):
+        environment = next(
+            value
+            for value in environment_values
+            if value not in {"development", "local", "demo", "test"}
+        )
+    else:
+        environment = environment_values[0] if environment_values else "unset"
+    return AuthConfig(
+        mode=mode,
+        environment=environment,
+        session_ttl_seconds=_parse_int(
+            e("VEXUX_AUTH_SESSION_TTL_SECONDS"),
+            default=1800,
+            min_value=60,
+            max_value=28800,
+        ),
+        cookie_secure=_parse_bool(e("VEXUX_AUTH_COOKIE_SECURE")),
+        admin_username=e("VEXUX_DEMO_ADMIN_USERNAME") or "admin",
+        admin_password=e("VEXUX_DEMO_ADMIN_PASSWORD") or None,
+        analyst_username=e("VEXUX_DEMO_ANALYST_USERNAME") or "analyst",
+        analyst_password=e("VEXUX_DEMO_ANALYST_PASSWORD") or None,
+        support_username=e("VEXUX_DEMO_SUPPORT_USERNAME") or "support",
+        support_password=e("VEXUX_DEMO_SUPPORT_PASSWORD") or None,
+    )
+
+
 def load_config_from_env(prefix: str = "") -> Config:
     """Load configuration from environment variables.
 

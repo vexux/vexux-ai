@@ -1,37 +1,121 @@
 import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
 
-const baseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
+const baseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8000'
 let dashboardRequest: Promise<DashboardOverview> | null = null
+let csrfToken: string | null = null
 
-export async function investigate(query: string, sessionId: string, userId = 'investigator') {
-  const response = await fetch(`${baseUrl}/api/v1/fraud/investigate`, {
+export interface AuthenticatedUser {
+  username: string
+  display_name: string
+  role: 'admin' | 'analyst' | 'support' | string
+  security_role: 'investigator' | 'support'
+  scopes: string[]
+  synthetic_identity: boolean
+  expires_at: number
+}
+
+export interface AuthSession {
+  user: AuthenticatedUser
+  csrf_token: string
+}
+
+export interface AuthConfiguration {
+  auth_mode: string
+  demo_enabled: boolean
+  synthetic_identities: string[]
+}
+
+function setCsrfToken(token: string | null) {
+  csrfToken = token
+}
+
+export function clearCsrfToken() {
+  setCsrfToken(null)
+}
+
+async function request(path: string, init: RequestInit = {}, notifyUnauthorized = true) {
+  const headers = new Headers(init.headers)
+  const method = (init.method || 'GET').toUpperCase()
+  if (method !== 'GET' && method !== 'HEAD' && csrfToken) {
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers,
+    credentials: 'include',
+  })
+  if (response.status === 401 && notifyUnauthorized) {
+    setCsrfToken(null)
+    window.dispatchEvent(new CustomEvent('vexux:session-expired'))
+  }
+  return response
+}
+
+async function checkedJson<T>(response: Response, label: string): Promise<T> {
+  if (!response.ok) {
+    let detail = ''
+    try {
+      const body = await response.json() as { detail?: unknown }
+      if (typeof body.detail === 'string') detail = `: ${body.detail}`
+    } catch {
+      // Use the status code when the response is not a JSON error.
+    }
+    throw new Error(`${label} (${response.status})${detail}`)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function getAuthConfiguration(): Promise<AuthConfiguration> {
+  return checkedJson(await request('/api/v1/auth/config', {}, false), 'Auth configuration failed')
+}
+
+export async function getCurrentSession(): Promise<AuthSession> {
+  const session = await checkedJson<AuthSession>(
+    await request('/api/v1/auth/session', {}, false),
+    'Session lookup failed',
+  )
+  setCsrfToken(session.csrf_token)
+  return session
+}
+
+export async function loginDemo(username: string, password: string): Promise<AuthSession> {
+  const session = await checkedJson<AuthSession>(
+    await request('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    }, false),
+    'Login failed',
+  )
+  setCsrfToken(session.csrf_token)
+  return session
+}
+
+export async function logoutDemo(): Promise<void> {
+  await checkedJson<{ logged_out: boolean }>(
+    await request('/api/v1/auth/logout', { method: 'POST' }, false),
+    'Logout failed',
+  )
+  setCsrfToken(null)
+}
+
+export async function investigate(query: string, sessionId: string) {
+  const response = await request('/api/v1/fraud/investigate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, session_id: sessionId, user_id: userId })
+    body: JSON.stringify({ query, session_id: sessionId })
   })
-  if (!response.ok) {
-    throw new Error(`Backend request failed (${response.status})`)
-  }
-  return response.json() as Promise<FraudResponse>
+  return checkedJson<FraudResponse>(response, 'Backend request failed')
 }
 
 export async function getSystemStatus(): Promise<SystemStatus> {
-  const response = await fetch(`${baseUrl}/api/v1/status`)
-  if (!response.ok) {
-    throw new Error(`Status request failed (${response.status})`)
-  }
-  return response.json()
+  return checkedJson(await request('/api/v1/status'), 'Status request failed')
 }
 
 export function getDashboardOverview(): Promise<DashboardOverview> {
   if (!dashboardRequest) {
-    dashboardRequest = fetch(`${baseUrl}/api/v1/dashboard/overview`)
-      .then(async (response) => {
-        if (!response.ok) {
-          throw new Error(`Dashboard request failed (${response.status})`)
-        }
-        return response.json() as Promise<DashboardOverview>
-      })
+    dashboardRequest = request('/api/v1/dashboard/overview')
+      .then((response) => checkedJson<DashboardOverview>(response, 'Dashboard request failed'))
       .finally(() => {
         dashboardRequest = null
       })

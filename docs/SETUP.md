@@ -58,6 +58,57 @@ requires `MISTRAL_API_KEY` and remains an explicitly selected optional remote
 provider, with no automatic fallback. `qwen` requires the existing local
 adapter/model files and is optional.
 
+## Local synthetic demo sign-in
+
+The API is unauthenticated by demo mode unless it is explicitly enabled. To
+use the synthetic local identities, add the following settings to the
+repository-root `.env` (do not commit that file):
+
+```dotenv
+VEXUX_AUTH_MODE=demo
+APP_ENV=development
+VEXUX_DEMO_ADMIN_USERNAME=admin
+VEXUX_DEMO_ADMIN_PASSWORD=
+VEXUX_DEMO_ANALYST_USERNAME=analyst
+VEXUX_DEMO_ANALYST_PASSWORD=
+VEXUX_DEMO_SUPPORT_USERNAME=support
+VEXUX_DEMO_SUPPORT_PASSWORD=
+VEXUX_AUTH_SESSION_TTL_SECONDS=1800
+VEXUX_AUTH_COOKIE_SECURE=false
+```
+
+Set real, unique passwords privately in `.env` or process environment; do not
+put passwords in frontend files, screenshots, source control, or shared demo
+instructions. Passwords must be at least 12 characters. The API derives
+PBKDF2-SHA256 password hashes in memory and never returns hashes.
+`APP_ENV`/`ENVIRONMENT` values `prod` and `production` prohibit demo mode; other
+non-local environment values are also rejected. Demo mode is not a production
+identity integration and must not be used beyond a controlled local demo.
+
+The accounts are synthetic:
+
+- Admin: investigator role, global access to synthetic customer IDs, dashboard
+  and audit-read scopes.
+- Analyst: investigator role, access only to C1001 and C1002.
+- Support: status-read only; it cannot run investigations or access the
+  dashboard.
+
+Sessions are opaque, random, server-side in-memory records with a configurable
+expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
+default so it works over local HTTP; set `VEXUX_AUTH_COOKIE_SECURE=true` when
+using local HTTPS. Authenticated state-changing requests require both the
+session-bound CSRF cookie and `X-CSRF-Token` header, plus a local frontend
+`Origin`. Use matching hostnames for the UI and API (the default frontend API
+URL is `http://localhost:8000`) so browser cookie same-site rules apply.
+Sessions are invalidated on logout and expire, but are not shared across
+multiple API worker processes and are lost when the process restarts.
+
+The frontend login page lists configured usernames and synthetic permission
+descriptions, but never contains or displays passwords. When demo mode is off,
+the login endpoint remains disabled; the frontend does not bypass API
+authentication. Health/readiness endpoints remain public, while protected API
+endpoints continue to authorize through `get_authenticated_principal()`.
+
 The live Mistral test is opt-in only:
 
 ```powershell
@@ -309,15 +360,14 @@ $env:MODEL_PROVIDER = "qwen3"
   --composition synthetic --provider qwen3
 ```
 
-## 6. Configure API authentication
+## 6. API authentication boundary
 
-The application does not implement an identity provider or authentication
-middleware. Protected routes fail closed unless a trusted upstream ASGI
+The local synthetic sign-in flow is described above. If demo mode is disabled,
+protected routes fail closed unless an approved trusted upstream ASGI
 authentication middleware populates `scope["user"]` with an authenticated
 principal and `scope["auth"].scopes` with verified authorization scopes.
-Running the API directly with the `uvicorn` command below exposes only the
-public health/readiness endpoints; agent, fraud, dashboard, status, and trace
-routes return 401 until this identity integration is configured.
+Running the API without demo mode or upstream identity exposes only public
+health/readiness endpoints; protected routes return 401.
 
 The API maps the trusted scopes `fraud:investigator` and `fraud:support` to
 the existing fraud policy actors. Each customer-specific request also requires
@@ -330,9 +380,11 @@ customer-scoped claims. Dashboard aggregates require investigator role plus
 authorization. Do not copy caller-provided identity values into ASGI user or
 scope fields.
 
-The browser UI does not currently implement an authentication flow. Connect it
-only through the organization's authenticated gateway or add the approved
-identity integration before exposing it beyond a trusted local environment.
+The browser UI sends credentials only to the API's demo login endpoint, uses
+the API-issued HttpOnly session cookie, and sends the CSRF token for
+state-changing requests. No production identity provider or company SSO is
+included. Never expose the local demo mode outside its controlled development
+environment.
 
 ## 7. Start the application
 

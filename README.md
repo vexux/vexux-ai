@@ -325,8 +325,9 @@ GET /api/v1/orchestrator/{request_id}/trace
 
 `/health` checks process liveness. `/ready` validates configuration without
 calling external providers. The trace endpoint returns redacted audit events
-only. The API accepts an already-authenticated `user_id` from callers but does
-not implement authentication.
+only. Protected API routes require trusted ASGI identity and scopes.
+`VEXUX_AUTH_MODE=demo` opts into the explicitly local synthetic sign-in flow;
+it is disabled by default and is not a production identity integration.
 
 Example request:
 
@@ -475,7 +476,8 @@ The evaluation suite reports total, passed, failed, pass rate, category-level re
 
 - Session state is in-memory and lost on process restart.
 - Execution and generation are synchronous.
-- No authentication or authorization is implemented.
+- Demo authentication is opt-in and process-local; a production identity
+  provider is not configured.
 - The FAISS RAG index is built in memory and is not persistent.
 - No distributed tracing backend is configured.
 - Evaluation history is not persisted.

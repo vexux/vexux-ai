@@ -10,17 +10,30 @@ from functools import lru_cache
 from typing import Any, Literal, Optional
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from api.security import get_investigator_principal, get_status_principal
+from api.authentication import (
+    DemoAuthenticationMiddleware,
+    DemoAuthConfigurationError,
+    delete_session_cookies,
+    initialize_demo_accounts,
+    issue_demo_session,
+    revoke_demo_session,
+    session_public_payload,
+    set_session_cookies,
+    validate_demo_auth_config,
+)
 from core.composition import create_agent
 from core.orchestrator import Orchestrator
 from core.audit_logger import get_events
 from core.audit_logger import emit as emit_audit
 from core.config import (
     SUPPORTED_MODEL_PROVIDERS,
+    load_auth_config_from_env,
     get_config,
     load_config_from_env,
 )
@@ -78,6 +91,32 @@ class FraudInvestigationRequest(BaseModel):
     session_id: Optional[str] = None
     customer_id: Optional[str] = None
     user_id: Optional[str] = None
+
+
+class DemoLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AuthenticatedUserResponse(BaseModel):
+    username: str
+    display_name: str
+    role: str
+    security_role: str
+    scopes: list[str]
+    synthetic_identity: bool
+    expires_at: int
+
+
+class AuthSessionResponse(BaseModel):
+    user: AuthenticatedUserResponse
+    csrf_token: str
+
+
+class AuthConfigResponse(BaseModel):
+    auth_mode: str
+    demo_enabled: bool
+    synthetic_identities: list[str]
 
 
 class FraudInvestigationResponse(BaseModel):
@@ -216,6 +255,9 @@ def _principal_session_id(
 
 @asynccontextmanager
 async def lifespan(_application):
+    auth_config = load_auth_config_from_env()
+    validate_demo_auth_config(auth_config)
+    initialize_demo_accounts(auth_config)
     yield
     if get_real_agent.cache_info().currsize:
         try:
@@ -232,21 +274,115 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(DemoAuthenticationMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "https://localhost:5173",
+        "https://127.0.0.1:5173",
+        "https://localhost:5174",
+        "https://127.0.0.1:5174",
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
+
+
+@app.get("/api/v1/auth/config", response_model=AuthConfigResponse)
+def auth_configuration():
+    config = load_auth_config_from_env()
+    try:
+        validate_demo_auth_config(config)
+    except (DemoAuthConfigurationError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    enabled = config.mode == "demo"
+    return AuthConfigResponse(
+        auth_mode=config.mode,
+        demo_enabled=enabled,
+        synthetic_identities=(
+            [
+                config.admin_username,
+                config.analyst_username,
+                config.support_username,
+            ]
+            if enabled
+            else []
+        ),
+    )
+
+
+@app.post("/api/v1/auth/login", response_model=AuthSessionResponse)
+def demo_login(payload: DemoLoginRequest, request: Request, response: Response):
+    config = load_auth_config_from_env()
+    try:
+        validate_demo_auth_config(config)
+    except (DemoAuthConfigurationError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if config.mode != "demo":
+        raise HTTPException(
+            status_code=404,
+            detail="Synthetic demo authentication is disabled.",
+        )
+    try:
+        issued = issue_demo_session(payload.username, payload.password, config)
+    except (DemoAuthConfigurationError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if issued is None:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    token, session = issued
+    revoke_demo_session(request.cookies.get("vexux_demo_session"))
+    set_session_cookies(response, token, session, config)
+    return AuthSessionResponse(
+        user=AuthenticatedUserResponse(**session_public_payload(session)),
+        csrf_token=session.csrf_token,
+    )
+
+
+@app.get("/api/v1/auth/session", response_model=AuthSessionResponse)
+def current_demo_session(
+    request: Request,
+    _principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
+    config = load_auth_config_from_env()
+    try:
+        validate_demo_auth_config(config)
+    except (DemoAuthConfigurationError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if config.mode != "demo":
+        raise HTTPException(status_code=404, detail="Demo authentication is disabled.")
+    session = request.scope.get("vexux.demo_session")
+    if session is None:
+        raise HTTPException(status_code=401, detail="Authentication is required.")
+    return AuthSessionResponse(
+        user=AuthenticatedUserResponse(**session_public_payload(session)),
+        csrf_token=session.csrf_token,
+    )
+
+
+@app.post("/api/v1/auth/logout")
+def demo_logout(
+    request: Request,
+    response: Response,
+    _principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+):
+    config = load_auth_config_from_env()
+    token = request.cookies.get("vexux_demo_session")
+    revoke_demo_session(token)
+    delete_session_cookies(response, config)
+    return {"logged_out": True}
 
 
 @app.post("/api/v1/agent/run", response_model=LegacyAgentRunResponse)
 def run_agent(
     payload: AgentRunRequest,
     request: Request,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
     agent=Depends(get_agent),
 ):
     principal.require_customer_access(_extract_customer_ids(payload.query, None))
@@ -302,7 +438,7 @@ def run_agent(
 def run_orchestrator(
     payload: AgentRunRequest,
     request: Request,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
     orchestrator=Depends(get_orchestrator),
 ):
     principal.require_global_customer_access()
@@ -620,7 +756,7 @@ def _serialize_agent_observations(observations: list[Any]) -> list[dict[str, Any
 @app.post("/api/v1/fraud/investigate", response_model=FraudInvestigationResponse)
 def investigate_fraud(
     payload: FraudInvestigationRequest,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
 ):
     request_id = str(uuid.uuid4())
     session_id = payload.session_id or str(uuid.uuid4())
@@ -1292,7 +1428,7 @@ def dashboard_overview(
 
 @app.get("/api/v1/status")
 def system_status(
-    _principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    _principal: AuthenticatedPrincipal = Depends(get_status_principal),
 ):
     config = load_config_from_env()
     components: dict[str, dict[str, str]] = {}
@@ -1360,7 +1496,7 @@ def ready():
 @app.get("/api/v1/orchestrator/{request_id}/trace")
 def get_orchestration_trace(
     request_id: str,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
 ):
     principal.require_actor("investigator")
     principal.require_scope("fraud:audit:read")

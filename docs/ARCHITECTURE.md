@@ -208,10 +208,11 @@ The FastAPI layer exposes the existing Agent at `POST /api/v1/agent/run` and the
 thin Orchestrator at `POST /api/v1/orchestrator/run`. Both use the same safe
 request/response shape and preserve `AgentResponse` success and error semantics.
 The API accepts caller-supplied `session_id`, but derives its actor and claims
-from an upstream ASGI-authenticated principal. The repository does not configure
-an identity provider or authentication middleware; protected routes fail with
-401 when no trusted principal is present and 403 when required scopes are
-missing. Legacy request-body `user_id` is ignored for authorization.
+from a trusted ASGI-authenticated principal. Protected routes fail with 401
+when no trusted principal is present and 403 when required scopes are missing.
+The explicit local demo mode populates that ASGI identity from an expiring
+server-side session; it does not add a production identity provider. Legacy
+request-body `user_id` is ignored for authorization.
 
 Fraud API principals require `fraud:investigator` or `fraud:support` and
 customer scope `fraud:customer:C####` for each requested customer, or the
