@@ -13,6 +13,17 @@ and `error`, request/session identity, optional `orchestration_id`, and safe
 metadata. Validation failures are handled by FastAPI; execution failures retain
 the existing controlled `AgentResponse` semantics.
 
+`POST /api/v1/fraud/investigate` uses the registered fraud workflow's
+deterministic intent plan. Explicit investigations retain the investigation
+report contract; targeted transaction, alert, account, connection, device-count,
+and comparison requests run through the same workflow and Agent response
+synthesis path. The endpoint returns the synthesized `output` and preserves
+authoritative structured workflow data under `metadata.structured_result`.
+`metadata.request_status` distinguishes request-level partial completion from
+an individual investigation's status. Customer routing accepts only the
+supported `C####` customer identifier convention; other entity identifiers are
+reported as unsupported and are not treated as customers.
+
 The API emits request start/completion audit events and the trace endpoint
 filters by request or orchestration ID. It never returns prompts, credentials,
 stack traces, or unredacted secret-bearing payloads. `/health` performs no
@@ -61,6 +72,15 @@ through the existing `ExecutionManager`, resource registries, and policy.
 Suspicious relationships may add one bounded continuation step, while the
 Phase 3 `FraudInvestigationService` remains the source of deterministic
 correlation facts.
+
+`plan_query()` also routes bounded targeted reads: SQL-backed transactions,
+alerts, and accounts; graph-backed connections; and a deterministic distinct
+device count. It recognizes customer comparisons and sends policy-only or
+mixed operational/reference requests through the existing Agent plan and
+retrieval path. Targeted results carry a synthesis requirement so the
+`ResponseSynthesizer` can explain only the recorded rows, relationships, and
+deterministic calculations. Graph routing requires an explicit entity ID and
+does not fall back to a default customer.
 
 ## Security and authorization
 

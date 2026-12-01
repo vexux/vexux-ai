@@ -102,8 +102,11 @@ class ResourceRouter:
         source_tasks = []
         for selection in selections:
             if selection.resource_type == "knowledge_graph":
-                node_id = identifier or getattr(selection.resource, "default_node_id", None)
-                params = {"node_id": node_id} if node_id else {}
+                if identifier is None:
+                    raise ValueError(
+                        f"Graph resource '{selection.name}' requires an explicit entity identifier."
+                    )
+                params = {"node_id": identifier}
                 graph_requests.append({
                     "graph_name": selection.name,
                     "operation": "get_neighbors",

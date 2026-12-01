@@ -374,16 +374,22 @@ def test_customer_transaction_query_does_not_call_rag():
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
+        class SynthesisGateway:
+            def generate(self, prompt, **_kwargs):
+                assert "T1001" in prompt
+                return "The recorded transaction is T1001."
+
         rag = agent.execution_manager.retrieval
 
         def reject_rag(query, k=None):
             raise AssertionError("Customer transaction questions must use the fraud workflow.")
 
         rag.retrieve = reject_rag
+        agent.response_synthesizer.model_gateway = SynthesisGateway()
         response = agent.run("Show transactions for C1001", user_id="investigator")
 
     assert response.success is True
-    assert "T1001" in response.output
+    assert response.output == "The recorded transaction is T1001."
     assert response.trace[0].metadata["workflow"] == "fraud_investigation"
 
 

@@ -121,7 +121,6 @@ def create_real_agent():
                 driver=driver,
             )
             graph.aliases = aliases
-            graph.default_node_id = "C1001"
             graphs.register(graph)
 
         sources = agent.planner.knowledge_source_registry

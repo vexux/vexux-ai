@@ -80,7 +80,8 @@ governance remain outside this phase.
 - Graph resources use `KnowledgeGraphRegistry`; explicit resource routing is
   deterministic and authorization remains a separate execution-time decision.
 - Retrieval results retain selected-source attribution; broader semantic
-  routing remains future work.
+  routing remains future work outside the fraud application's deterministic
+  intent routing.
 
 ### 2.4 Sessions, API, and Observability
 - Bounded in-memory conversation history isolated by `session_id`, with
@@ -135,6 +136,12 @@ governance remain outside this phase.
   `ExecutionManager`, registries, and adapters.
 - Adds related-entity retrieval only after a suspicious relationship is observed.
 - Keeps factual signals in the deterministic Phase 3 investigation service.
+- Routes explicit investigations separately from bounded customer queries,
+  comparisons, policy-only questions, and mixed workflow/RAG requests.
+- Counts distinct connected devices deterministically and sends targeted
+  operational results through the existing response synthesizer.
+- Requires explicit graph entity identifiers; unsupported IDs remain visible
+  in request metadata rather than being treated as customer IDs.
 
 ### 2.13 Phase 5 - Security and governance hardening (Completed)
 - Security contexts validate identity fields and expose immutable claims and

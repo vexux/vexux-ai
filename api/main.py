@@ -25,7 +25,7 @@ from core.config import (
 from core.contracts.audit import make_event
 from core.contracts.response import AgentResponse
 from core.security.redaction import redact_sensitive_data
-from core.contracts.execution import AgentContext
+from core.contracts.execution import AgentContext, Plan, Task
 from core.contracts.workflow import WorkflowExecutionError
 from apps.fraud.real import close_real_agent, create_real_agent
 from apps.fraud.data.paths import fraud_database_path
@@ -35,6 +35,7 @@ from apps.fraud.identifiers import (
     extract_customer_ids as find_customer_ids,
     extract_unsupported_identifiers,
 )
+from core.context.follow_up import interpret_follow_up
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +155,7 @@ def get_real_agent():
     return create_real_agent()
 
 
-_session_customer_ids: dict[str, str] = {}
+_session_customer_ids: dict[tuple[str, str], tuple[str, str]] = {}
 
 
 def _serialize_response(response: AgentResponse) -> AgentRunResponse:
@@ -491,6 +492,80 @@ def _extract_rag_references(output: Any) -> list[dict[str, Any]]:
     return references
 
 
+def _rag_contract_from_observations(observations: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    references: list[dict[str, Any]] = []
+    status = "not_requested"
+    retrieval_error = None
+    diagnostics: dict[str, Any] = {}
+    found_retrieval = False
+
+    for observation in observations:
+        metadata = getattr(observation, "metadata", {}) or {}
+        output = getattr(observation, "output", None)
+        if not isinstance(metadata, dict) or metadata.get("capability") != "retrieval":
+            continue
+        if not isinstance(output, dict) or "results" not in output:
+            if not getattr(observation, "success", False):
+                found_retrieval = True
+                status = "error"
+                error = getattr(observation, "error", None)
+                retrieval_error = (
+                    type(error).__name__
+                    if isinstance(error, BaseException)
+                    else str(error) if error else "retrieval_failed"
+                )
+            continue
+
+        found_retrieval = True
+        results = output.get("results")
+        for result in results if isinstance(results, list) else []:
+            if not isinstance(result, dict):
+                continue
+            excerpt = result.get("document") or result.get("content")
+            references.append(redact_sensitive_data({
+                "source": result.get("source") or result.get("document_name"),
+                "document_name": result.get("document_name") or result.get("title") or result.get("document_title"),
+                "section_title": result.get("section_title") or result.get("title"),
+                "chunk_index": result.get("chunk_index"),
+                "score": result.get("score"),
+                "excerpt": str(excerpt).strip() if isinstance(excerpt, str) else None,
+            }))
+        diagnostics.update({
+            key: value
+            for key, value in (output.get("diagnostics") or {}).items()
+            if key in {
+                "candidate_count",
+                "filtered_count",
+                "relevance_filter_removed_results",
+            }
+        })
+        status = "retrieved" if references else "no_results"
+
+    if not found_retrieval:
+        return [], {
+            "status": "not_requested",
+            "returned_count": 0,
+            "references": [],
+            "error": None,
+        }
+    return references, {
+        "status": status,
+        "returned_count": len(references),
+        "references": references,
+        **diagnostics,
+        "error": retrieval_error if status == "error" else None,
+    }
+
+
+def _serialize_agent_observations(observations: list[Any]) -> list[dict[str, Any]]:
+    return [
+        redact_sensitive_data(
+            asdict(item) if hasattr(item, "__dataclass_fields__") else item
+        )
+        for item in observations
+    ]
+
+
 @app.post("/api/v1/fraud/investigate", response_model=FraudInvestigationResponse)
 def investigate_fraud(payload: FraudInvestigationRequest):
     request_id = str(uuid.uuid4())
@@ -512,18 +587,149 @@ def investigate_fraud(payload: FraudInvestigationRequest):
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
     unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
     customer_id = customer_ids[0] if customer_ids else None
-    if customer_id is None and payload.session_id:
-        session_customer_id = _session_customer_ids.get(payload.session_id)
-        if session_customer_id:
-            customer_ids = [session_customer_id]
-            customer_id = session_customer_id
-
-    investigation_intent = re.search(
+    has_investigation_intent = bool(re.search(
         r"\b(investigat(?:e|ion|ing)|suspicious|customer|compare)\b",
         payload.query,
         re.IGNORECASE,
+    ))
+    session_key = (session_id, actor)
+    previous_turn = _session_customer_ids.get(session_key)
+    is_explicit_follow_up = bool(
+        not customer_ids
+        and previous_turn is not None
+        and interpret_follow_up(
+            payload.query,
+            [{"query": previous_turn[1], "response": ""}],
+        ) is not None
     )
-    if not customer_ids and unsupported_ids and investigation_intent:
+    is_reference_question = bool(
+        re.search(
+            r"^\s*(?:what|how|why|explain|describe|define)\b",
+            payload.query,
+            re.IGNORECASE,
+        )
+        and re.search(
+            r"\b(?:fraud|investigat\w*|policy|guidelines?|alert|device|"
+            r"evidence|shared|transaction|velocity|risk)\b",
+            payload.query,
+            re.IGNORECASE,
+        )
+    )
+    if not customer_ids and unsupported_ids and has_investigation_intent:
+        message = (
+            "The request contains identifier(s) that are not supported customer IDs: "
+            + ", ".join(unsupported_ids)
+            + ". Customer IDs must use the C#### format; account, transaction, alert, "
+            "device, and other identifiers are not treated as customer IDs."
+        )
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "unsupported_identifier"}))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            trace=_serialize_trace(request_id),
+            metadata={
+                "failure_category": "unsupported_identifier",
+                "unsupported_identifiers": unsupported_ids,
+                "authoritative": True,
+            },
+        )
+    if (
+        not customer_ids
+        and has_investigation_intent
+        and not is_explicit_follow_up
+        and not is_reference_question
+    ):
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "missing_customer"}))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error="A customer ID is required for this investigation request.",
+            trace=_serialize_trace(request_id),
+            metadata={"failure_category": "missing_customer", "authoritative": True, "retryable": True},
+        )
+    workflow = real_agent.workflow_registry.get("fraud_investigation")
+    planner = getattr(workflow, "plan_query", None)
+    planned = (
+        planner(payload.query, customer_id=payload.customer_id)
+        if callable(planner)
+        else Task(
+            id="task-1",
+            description="Run the explicitly requested investigation",
+            input={
+                "workflow": "fraud_investigation",
+                "query": payload.query,
+                "query_kind": "investigation",
+                "customer_id": customer_id,
+                "customer_ids": customer_ids,
+                "unsupported_entities": unsupported_ids,
+            },
+            metadata={"capability": "workflow", "workflow": "fraud_investigation"},
+        )
+        if customer_ids and re.search(
+            r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|risk assessment)\b",
+            payload.query,
+            re.IGNORECASE,
+        )
+        else None
+    )
+    tasks = (
+        planned.tasks
+        if isinstance(planned, Plan)
+        else [planned]
+        if isinstance(planned, Task)
+        else []
+    )
+    workflow_task = next(
+        (
+            task for task in tasks
+            if task.metadata.get("capability") == "workflow"
+        ),
+        None,
+    )
+    planned_kind = (
+        workflow_task.input.get("query_kind")
+        if workflow_task is not None
+        else None
+    )
+
+    # The API stores only the most recent explicit customer request. Reuse it
+    # only when the new query is recognized as an explicit follow-up.
+    if (
+        is_explicit_follow_up
+        and planned_kind == "clarification_required"
+    ):
+        customer_ids = [previous_turn[0]]
+        customer_id = previous_turn[0]
+        planned = planner(payload.query, customer_id=customer_id)
+        tasks = (
+            planned.tasks
+            if isinstance(planned, Plan)
+            else [planned]
+            if isinstance(planned, Task)
+            else []
+        )
+        workflow_task = next(
+            (task for task in tasks if task.metadata.get("capability") == "workflow"),
+            None,
+        )
+        planned_kind = (
+            workflow_task.input.get("query_kind")
+            if workflow_task is not None
+            else None
+        )
+
+    has_retrieval_task = any(
+        task.metadata.get("capability") == "retrieval"
+        for task in tasks
+    )
+    if planned_kind == "unsupported_identifier" or (
+        not customer_ids and unsupported_ids and planned_kind is not None
+    ):
         message = (
             "The request contains identifier(s) that are not supported customer IDs: "
             + ", ".join(unsupported_ids)
@@ -545,20 +751,205 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             },
         )
 
+    if planned_kind == "clarification_required":
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "clarification_required"}))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error="Please provide a supported customer ID in the C#### format so I can answer this customer-specific request.",
+            trace=_serialize_trace(request_id),
+            metadata={
+                "failure_category": "clarification_required",
+                "intent": "clarification_required",
+                "authoritative": True,
+            },
+        )
+
+    if customer_ids and planned_kind is None and not has_retrieval_task:
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "clarification_required"}))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error="Please clarify whether you want a full investigation or a specific customer data query.",
+            trace=_serialize_trace(request_id),
+            metadata={
+                "failure_category": "clarification_required",
+                "intent": "clarification_required",
+                "authoritative": True,
+            },
+        )
+
+    # Mixed operational/reference plans and policy-only tasks already flow
+    # through Agent planning, authorization, retrieval, and synthesis.
+    requires_synthesis = bool(
+        planned_kind
+        in {
+            "transactions",
+            "alerts",
+            "accounts",
+            "connections",
+            "device_count",
+            "comparison",
+        }
+        or re.search(r"\bwhy\b.*\brisk\b", payload.query, re.IGNORECASE)
+    )
+    if has_retrieval_task or requires_synthesis:
+        response = real_agent.run(
+            payload.query,
+            session_id=session_id,
+            user_id=actor,
+            request_id=request_id,
+        )
+        observations = response.trace or []
+        rag_references, rag_retrieval = _rag_contract_from_observations(observations)
+        structured_results = [
+            getattr(observation, "output", None)
+            for observation in observations
+            if getattr(observation, "success", False)
+            and callable(
+                getattr(getattr(observation, "output", None), "as_dict", None)
+            )
+            and (
+                hasattr(getattr(observation, "output", None), "query_label")
+                or hasattr(getattr(observation, "output", None), "outcome")
+            )
+        ]
+        structured_result = (
+            structured_results[-1] if structured_results else None
+        )
+        structured_payload = (
+            structured_result.as_dict()
+            if structured_result is not None
+            else None
+        )
+        response_success = response.success
+        response_error = response.error
+        request_partial = (
+            bool(unsupported_ids)
+            or getattr(structured_result, "outcome", None) == "partial"
+        )
+        if (
+            planned_kind
+            in {
+                "transactions",
+                "alerts",
+                "accounts",
+                "connections",
+                "device_count",
+                "comparison",
+            }
+            and response.success
+            and structured_result is None
+        ):
+            logger.error(
+                "api.fraud.workflow_result_missing",
+                extra={"request_id": request_id, "intent": planned_kind},
+            )
+            response_success = False
+            response_error = (
+                "The fraud workflow completed without a structured result."
+            )
+        reports = [
+            getattr(observation, "output", None)
+            for observation in observations
+            if type(getattr(observation, "output", None)).__name__ == "InvestigationResult"
+        ]
+        investigation_payload = (
+            _build_investigation_payload(
+                reports[0],
+                request_id,
+                rag_references,
+                _serialize_agent_observations(observations),
+            )
+            if reports
+            else None
+        )
+        if (
+            workflow_task is not None
+            and customer_id
+            and (structured_result is not None or reports)
+        ):
+            _session_customer_ids[session_key] = (customer_id, payload.query)
+        intent = (
+            "combined_investigation_policy"
+            if has_retrieval_task and workflow_task is not None
+            else "policy_query"
+            if has_retrieval_task
+            else planned_kind
+            if planned_kind
+            in {
+                "transactions",
+                "alerts",
+                "accounts",
+                "connections",
+                "device_count",
+                "comparison",
+            }
+            else "risk_explanation"
+        )
+        request_status = (
+            "partial"
+            if request_partial
+            else "completed"
+            if response_success
+            else "failed"
+        )
+        emit_audit(make_event(
+            "request_completed",
+            request_id=request_id,
+            session_id=session_id,
+            status=request_status,
+            metadata={"endpoint": "fraud_investigate", "intent": intent},
+        ))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=response_success and not request_partial,
+            output=redact_sensitive_data(response.output),
+            investigation=investigation_payload,
+            metadata={
+                **redact_sensitive_data(response.metadata or {}),
+                "intent": intent,
+                "selected_mode": "agent",
+                "request_status": request_status,
+                **(
+                    {"structured_result": redact_sensitive_data(structured_payload)}
+                    if structured_payload is not None
+                    else {}
+                ),
+                **(
+                    {"unsupported_identifiers": unsupported_ids}
+                    if unsupported_ids
+                    else {}
+                ),
+            },
+            rag_references=rag_references,
+            rag_retrieval=rag_retrieval,
+            trace=_serialize_agent_observations(observations),
+            error=(
+                "The request was partially fulfilled; unsupported or unresolved identifiers are listed in metadata or the structured result."
+                if request_partial
+                else redact_sensitive_data(response_error)
+            ),
+        )
+
     if len(customer_ids) > 1:
-        rag_references, rag_retrieval = _retrieve_rag_references(real_agent, payload.query)
-        workflow = real_agent.workflow_registry.get("fraud_investigation")
+        rag_references = []
+        rag_retrieval = {
+            "status": "not_requested",
+            "returned_count": 0,
+            "references": [],
+            "error": None,
+        }
         context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
         try:
             aggregate_result = workflow.execute(
-                {
-                    "workflow": "fraud_investigation",
-                    "query": payload.query,
-                    "query_kind": "investigation",
-                    "customer_id": customer_id,
-                    "customer_ids": customer_ids,
-                    "unsupported_entities": unsupported_ids,
-                },
+                dict(workflow_task.input),
                 context,
             )
         except PermissionError as exc:
@@ -616,12 +1007,19 @@ def investigate_fraud(payload: FraudInvestigationRequest):
         )
 
     if customer_id:
-        _session_customer_ids[session_id] = customer_id
+        _session_customer_ids[session_key] = (customer_id, payload.query)
         context = AgentContext(request_id=request_id, session_id=session_id, user_id=actor)
         try:
-            workflow = real_agent.workflow_registry.get("fraud_investigation")
             result = workflow.execute(
-                {"workflow": "fraud_investigation", "query": payload.query, "query_kind": "investigation", "customer_id": customer_id},
+                {
+                    **workflow_task.input,
+                    "workflow": "fraud_investigation",
+                    "query": payload.query,
+                    "query_kind": planned_kind,
+                    "customer_id": customer_id,
+                    "customer_ids": customer_ids,
+                    "unsupported_entities": unsupported_ids,
+                },
                 context,
             )
         except PermissionError as exc:
@@ -635,7 +1033,13 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "infrastructure"}))
             return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Fraud investigation could not be completed because the required fraud data source is unavailable.", trace=_serialize_trace(request_id), metadata={"failure_category": "infrastructure", "authoritative": True, "retryable": False})
 
-        rag_references, rag_retrieval = _retrieve_rag_references(real_agent, payload.query)
+        rag_references = []
+        rag_retrieval = {
+            "status": "not_requested",
+            "returned_count": 0,
+            "references": [],
+            "error": None,
+        }
         request_status = (
             "partial"
             if result.status == "partial" or unsupported_ids
@@ -698,18 +1102,6 @@ def investigate_fraud(payload: FraudInvestigationRequest):
             metadata=metadata,
         )
 
-    if re.search(r"\b(investigate|investigation|suspicious|customer)\b", payload.query, re.IGNORECASE):
-        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "missing_customer"}))
-        return FraudInvestigationResponse(
-            request_id=request_id,
-            session_id=session_id,
-            user_id=actor,
-            success=False,
-            error="A customer ID is required for this investigation request.",
-            trace=_serialize_trace(request_id),
-            metadata={"failure_category": "missing_customer", "authoritative": True, "retryable": True},
-        )
-
     response = real_agent.run(payload.query, session_id=session_id, user_id=actor, request_id=request_id)
     emit_audit(make_event(
         "request_completed",
@@ -718,14 +1110,8 @@ def investigate_fraud(payload: FraudInvestigationRequest):
         status="completed" if response.success else "failed",
         metadata={"endpoint": "fraud_investigate"},
     ))
-    rag_references = _extract_rag_references(response.output)
-    trace = [_serialize_trace(request_id) if False else redact_sensitive_data(asdict(item) if hasattr(item, "__dataclass_fields__") else item) for item in (response.trace or [])]
-    rag_retrieval = {
-        "status": "retrieved" if rag_references else "no_results",
-        "returned_count": len(rag_references),
-        "references": rag_references,
-        "error": None,
-    }
+    trace = _serialize_agent_observations(response.trace or [])
+    rag_references, rag_retrieval = _rag_contract_from_observations(response.trace or [])
     return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=response.metadata.get("user_id") or actor, success=response.success, output=redact_sensitive_data(response.output), rag_references=rag_references, rag_retrieval=rag_retrieval, trace=trace, error=redact_sensitive_data(response.error), metadata=redact_sensitive_data(response.metadata))
 
 

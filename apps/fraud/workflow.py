@@ -26,6 +26,7 @@ from core.observability import (
 from apps.fraud.domain import (
     FraudAggregateInvestigationResult,
     FraudComparisonResult,
+    FraudQueryAggregateResult,
     FraudQueryResult,
     InvestigationResult,
 )
@@ -209,7 +210,7 @@ class FraudInvestigationWorkflow:
 
     def execute(
         self, workflow_input: dict[str, Any], context: AgentContext
-    ) -> InvestigationResult | FraudQueryResult | FraudComparisonResult | FraudAggregateInvestigationResult:
+    ) -> InvestigationResult | FraudQueryResult | FraudQueryAggregateResult | FraudComparisonResult | FraudAggregateInvestigationResult:
         try:
             actor = validate_actor(
                 DEFAULT_ACTOR if context.user_id is None else context.user_id
@@ -237,7 +238,11 @@ class FraudInvestigationWorkflow:
                 ):
                     self.service._authorize(actor, resource_type, resource_name)
             if query_kind == "comparison":
-                customer_ids = workflow_input["customer_ids"]
+                customer_ids = list(dict.fromkeys(
+                    str(item).upper()
+                    for item in workflow_input["customer_ids"]
+                    if str(item).strip()
+                ))
                 if any(not is_customer_id(str(item)) for item in customer_ids):
                     raise WorkflowExecutionError(
                         "Comparison contains an unsupported customer identifier.",
@@ -246,11 +251,24 @@ class FraudInvestigationWorkflow:
                         authoritative=True,
                         failure_category="unsupported_identifier",
                     )
-                results = [
-                    self.run(customer_id, actor=actor, request_id=context.request_id)
-                    for customer_id in customer_ids
-                ]
-                return FraudComparisonResult(results)
+                results = []
+                unresolved = []
+                for requested_id in customer_ids:
+                    try:
+                        results.append(self.run(
+                            requested_id,
+                            actor=actor,
+                            request_id=context.request_id,
+                        ))
+                    except (WorkflowExecutionError, RuntimeError) as exc:
+                        if (
+                            getattr(exc, "failure_category", None) == "not_found"
+                            or "Node not found:" in str(exc)
+                        ):
+                            unresolved.append(requested_id)
+                            continue
+                        raise
+                return FraudComparisonResult(results, customer_ids, unresolved)
             if query_kind == "investigation":
                 customer_ids = workflow_input.get("customer_ids")
                 if not isinstance(customer_ids, list):
@@ -266,11 +284,18 @@ class FraudInvestigationWorkflow:
                         failure_category="unsupported_identifier",
                     )
                 if len(customer_ids) == 1:
-                    return self.run(
+                    result = self.run(
                         customer_ids[0],
                         actor=actor,
                         request_id=context.request_id,
                     )
+                    if re.search(
+                        r"\bwhy\b.*\brisk\b",
+                        str(workflow_input.get("query", "")),
+                        re.IGNORECASE,
+                    ):
+                        result.requires_synthesis = True
+                    return result
                 results = []
                 unresolved = []
                 for customer_id in customer_ids:
@@ -299,6 +324,67 @@ class FraudInvestigationWorkflow:
                         str(item).upper()
                         for item in workflow_input.get("unsupported_entities", [])
                     ],
+                )
+            if query_kind in {
+                "transactions",
+                "alerts",
+                "accounts",
+                "connections",
+                "device_count",
+            }:
+                customer_ids = workflow_input.get("customer_ids")
+                if not isinstance(customer_ids, list):
+                    customer_ids = [workflow_input.get("customer_id")]
+                customer_ids = list(dict.fromkeys(
+                    str(item).upper()
+                    for item in customer_ids
+                    if item is not None and str(item).strip()
+                ))
+                if not customer_ids or any(
+                    not is_customer_id(customer_id) for customer_id in customer_ids
+                ):
+                    raise WorkflowExecutionError(
+                        "Targeted fraud queries require supported customer IDs in the C#### format.",
+                        terminal=True,
+                        retryable=False,
+                        authoritative=True,
+                        failure_category="unsupported_identifier",
+                    )
+
+                unsupported = [
+                    str(item).upper()
+                    for item in workflow_input.get("unsupported_entities", [])
+                ]
+                results = []
+                unresolved = []
+                for requested_id in customer_ids:
+                    try:
+                        result = self._run_resource_query(
+                            {
+                                **workflow_input,
+                                "customer_id": requested_id,
+                                "customer_ids": [requested_id],
+                            },
+                            context,
+                        )
+                        results.append(result)
+                    except (WorkflowExecutionError, RuntimeError) as exc:
+                        if (
+                            getattr(exc, "failure_category", None) == "not_found"
+                            or "Node not found:" in str(exc)
+                        ):
+                            unresolved.append(requested_id)
+                            continue
+                        raise
+
+                if len(customer_ids) == 1 and not unresolved:
+                    results[0].unsupported_entities = unsupported
+                    return results[0]
+                return FraudQueryAggregateResult(
+                    requested_entities=customer_ids,
+                    results=results,
+                    unresolved_entities=unresolved,
+                    unsupported_entities=unsupported,
                 )
             return self._run_resource_query(workflow_input, context)
         except PermissionError:
@@ -331,31 +417,56 @@ class FraudInvestigationWorkflow:
         source = "customer_graph" if query_kind == "connections" else "business_db"
         if query_kind == "transactions":
             query = (
-                "SELECT * FROM transactions WHERE customer_id = %s "
-                "ORDER BY occurred_at"
+                "SELECT transaction_id, account_id, customer_id, merchant_id, "
+                "amount, status, occurred_at FROM transactions "
+                "WHERE customer_id = %s ORDER BY occurred_at DESC LIMIT 50"
             )
         elif query_kind == "alerts":
             query = (
-                "SELECT * FROM fraud_alerts WHERE customer_id = %s ORDER BY created_at"
+                "SELECT alert_id, customer_id, transaction_id, alert_type, "
+                "severity, status, created_at FROM fraud_alerts "
+                "WHERE customer_id = %s ORDER BY created_at DESC LIMIT 50"
             )
         elif query_kind == "accounts":
             query = (
-                "SELECT * FROM accounts WHERE customer_id = %s ORDER BY account_id"
+                "SELECT account_id, customer_id "
+                "FROM accounts WHERE customer_id = %s ORDER BY account_id LIMIT 50"
             )
         else:
-            query = f"Retrieve connections for {customer_id}"
+            query = f"Retrieve {query_kind} for {customer_id}"
+        is_graph_query = query_kind in {"connections", "device_count"}
+        graph_operation = "get_neighbors"
+        if query_kind == "device_count":
+            resolve_step = InvestigationStep(
+                id="resolve_device_count_subject",
+                action="retrieve",
+                resource="customer_graph",
+                input={
+                    "query": f"Resolve customer {customer_id}",
+                    "source": "customer_graph",
+                    "operation": "get_node",
+                    "params": {"node_id": customer_id},
+                },
+                expected_output=f"Customer {customer_id}",
+                max_retries=self.max_retries_per_step,
+            )
+            self._execute_step(resolve_step, context)
         step = InvestigationStep(
             id=f"query_{query_kind}",
             action="retrieve",
-            resource=source,
+            resource=(
+                "customer_graph"
+                if query_kind in {"connections", "device_count"}
+                else source
+            ),
             input=(
                 {
                     "query": query,
-                    "source": source,
-                    "operation": "get_neighbors",
+                    "source": "customer_graph",
+                    "operation": graph_operation,
                     "params": {"node_id": customer_id, "direction": "both"},
                 }
-                if query_kind == "connections"
+                if is_graph_query
                 else {
                     "query": query,
                     "source": source,
@@ -366,22 +477,89 @@ class FraudInvestigationWorkflow:
             max_retries=self.max_retries_per_step,
         )
         self._execute_step(step, context)
+        records = self._results(step.output)
+        calculation = None
+        if query_kind == "device_count":
+            devices = {}
+            for item in records:
+                relationship = item.get("relationship") or {}
+                node = item.get("node") or {}
+                properties = node.get("properties") or {}
+                node_id = node.get("id") or properties.get("device_id")
+                if (
+                    str(relationship.get("type", "")).upper() == "USES"
+                    and str(node.get("label", "")).lower() == "device"
+                    and node_id
+                ):
+                    devices[str(node_id)] = item
+            records = list(devices.values())
+            calculation = {
+                "name": "distinct_connected_devices",
+                "value": len(devices),
+                "basis": "Distinct Device nodes connected by USES relationships.",
+            }
         return FraudQueryResult(
             subject_ids=[customer_id],
             query_label=query_kind,
-            records=self._results(step.output),
-            resources_consulted=[source],
+            records=records,
+            resources_consulted=[
+                "customer_graph" if is_graph_query else source
+            ],
+            calculation=calculation,
         )
 
-    def plan_query(self, query: str) -> Task | Plan | None:
-        customer_ids = extract_customer_ids(query)
-        unsupported_ids = extract_unsupported_identifiers(query)
+    def plan_query(
+        self, query: str, customer_id: str | None = None
+    ) -> Task | Plan | None:
+        customer_ids = extract_customer_ids(query, customer_id)
+        unsupported_ids = extract_unsupported_identifiers(query, customer_id)
         normalized = query.lower()
-        has_fraud_intent = bool(re.search(
-            r"\b(investigat(?:e|ion|ing)|suspicious activity|compare|transactions?|alerts?|accounts?|connections?|relationships?)\b",
+
+        explicit_policy = bool(re.search(
+            r"\b(?:policy|guidelines?|guidance|under our guidelines|under the guidelines)\b",
             normalized,
         ))
-        if not customer_ids and unsupported_ids and has_fraud_intent:
+        investigation_intent = bool(re.search(
+            r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|"
+            r"assess fraud|fraud score|risk score|risk assessment)\b|"
+            r"\bwhy\b.*\brisk\b",
+            normalized,
+        ))
+        comparison_intent = bool(re.search(r"\bcompare|comparison\b", normalized))
+        target_patterns = (
+            ("device_count", r"\bhow many\b.*\bdevices?\b|\bdevice count\b|\bcount\b.*\bdevices?\b"),
+            ("transactions", r"\btransactions?\b"),
+            ("alerts", r"\balerts?\b"),
+            ("accounts", r"\baccounts?\b"),
+            (
+                "connections",
+                r"\bconnections?\b|\brelationships?\b|shared[- ]devices?|"
+                r"connected to\b",
+            ),
+        )
+        targeted_kind = next(
+            (
+                kind
+                for kind, pattern in target_patterns
+                if re.search(pattern, normalized)
+            ),
+            None,
+        )
+
+        # A policy question mentioning an example customer is still policy-only
+        # unless operational evidence or a full investigation was requested.
+        if explicit_policy and not investigation_intent and targeted_kind is None and not comparison_intent:
+            policy_task = self._policy_query_task(query)
+            if policy_task is not None:
+                return policy_task
+
+        if not customer_ids:
+            policy_task = self._policy_query_task(query)
+            if policy_task is not None:
+                return policy_task
+
+        has_customer_intent = investigation_intent or comparison_intent or targeted_kind is not None
+        if not customer_ids and unsupported_ids and has_customer_intent:
             return Task(
                 id="task-1",
                 description="Reject unsupported entity identifiers",
@@ -394,27 +572,38 @@ class FraudInvestigationWorkflow:
                 },
                 metadata={"capability": "workflow", "workflow": self.name},
             )
-        query_kind = None
-        if len(customer_ids) >= 2 and re.search(r"\bcompare\b", normalized):
-            query_kind = "comparison"
-        elif customer_ids and re.search(r"\btransactions?\b", normalized):
-            query_kind = "transactions"
-        elif customer_ids and re.search(r"\balerts?\b", normalized):
-            query_kind = "alerts"
-        elif customer_ids and re.search(r"\bconnections?\b|\brelationships?\b", normalized):
-            query_kind = "connections"
-        elif customer_ids and re.search(r"\baccounts?\b", normalized):
-            query_kind = "accounts"
+
+        if comparison_intent:
+            query_kind = "comparison" if len(customer_ids) >= 2 else "clarification_required"
+        elif investigation_intent:
+            query_kind = "investigation"
+        elif targeted_kind is not None:
+            query_kind = targeted_kind if customer_ids else "clarification_required"
+        else:
+            query_kind = None
 
         if query_kind is not None:
+            if query_kind == "clarification_required":
+                return Task(
+                    id="task-1",
+                    description="Clarify the customer identifier required for this request",
+                    input={
+                        "workflow": self.name,
+                        "query": query,
+                        "query_kind": "clarification_required",
+                        "unsupported_entities": unsupported_ids,
+                    },
+                    metadata={"capability": "workflow", "workflow": self.name},
+                )
             inputs: dict[str, Any] = {
                 "workflow": self.name,
                 "query": query,
                 "query_kind": query_kind,
+                "customer_ids": customer_ids,
+                "unsupported_entities": unsupported_ids,
             }
-            if query_kind == "comparison":
-                inputs["customer_ids"] = customer_ids
-            inputs["customer_id"] = customer_ids[0]
+            if customer_ids:
+                inputs["customer_id"] = customer_ids[0]
             workflow_task = Task(
                 id="task-1",
                 description=f"Retrieve deterministic {query_kind} information",
@@ -423,34 +612,25 @@ class FraudInvestigationWorkflow:
             )
             return self._with_policy_context(query, workflow_task)
 
-        if not customer_ids:
-            policy_task = self._policy_query_task(query)
-            if policy_task is not None:
-                return policy_task
-
-        investigation_request = re.search(
-            r"\binvestigat(?:e|ion|ing)\b|\bsuspicious activity\b",
-            query,
-            re.IGNORECASE,
-        )
         detail_request = re.search(
             r"\bfind\b.*\b(?:details?|information|records?)\b",
             query,
             re.IGNORECASE,
         )
-        score_request = re.search(
-            r"\b(?:fraud )?(?:score|probability)\b", query, re.IGNORECASE
-        )
-        if (
-            investigation_request is None
-            and detail_request is None
-            and score_request is None
-        ):
+        if not investigation_intent and detail_request is None:
             return None
         if not customer_ids:
-            return None
-        if score_request:
-            investigation_request = True
+            return Task(
+                id="task-1",
+                description="Clarify the customer identifier required for investigation",
+                input={
+                    "workflow": self.name,
+                    "query": query,
+                    "query_kind": "clarification_required",
+                    "unsupported_entities": unsupported_ids,
+                },
+                metadata={"capability": "workflow", "workflow": self.name},
+            )
         workflow_task = Task(
             id="task-1",
             description="Run the registered investigation workflow",
@@ -469,8 +649,9 @@ class FraudInvestigationWorkflow:
     @staticmethod
     def _policy_query_task(query: str) -> Task | None:
         if not re.search(
-            r"\b(?:what is|what are|what does|what should|what evidence|how should|why|"
-            r"define|explain|describe)\b",
+            r"\b(?:what is|what are|what does|what should|what about|what evidence|"
+            r"how should|why|define|explain|describe)\b|"
+            r"\bwhat\b.*\b(?:policy|guidelines?)\b",
             query,
             re.IGNORECASE,
         ):
@@ -494,11 +675,23 @@ class FraudInvestigationWorkflow:
     @staticmethod
     def _with_policy_context(query: str, workflow_task: Task) -> Task | Plan:
         clauses = re.split(r",?\s+(?:and|also)\s+", query, maxsplit=1, flags=re.IGNORECASE)
-        if len(clauses) < 2:
-            return workflow_task
-        policy_clause = re.sub(r"\b[A-Z]\d+\b", "", clauses[1], flags=re.IGNORECASE).strip()
+        if len(clauses) >= 2:
+            policy_clause = clauses[1]
+        else:
+            policy_match = re.search(
+                r"\b(?:using|according to|under)\b(.+)$",
+                query,
+                re.IGNORECASE,
+            )
+            if policy_match is None:
+                return workflow_task
+            policy_clause = policy_match.group(1)
+        policy_clause = re.sub(
+            r"\b[A-Z]\d+\b", "", policy_clause, flags=re.IGNORECASE
+        ).strip()
         if not re.search(
-            r"\b(?:explain|what does|what should|how should|why|define)\b",
+            r"\b(?:explain|what does|what should|how should|why|define|"
+            r"policy|guidelines?|guidance|under our guidelines)\b",
             policy_clause,
             re.IGNORECASE,
         ) or not re.search(
@@ -509,13 +702,16 @@ class FraudInvestigationWorkflow:
         ):
             return workflow_task
 
+        policy_query = re.sub(
+            r"\b[A-Z]\d+\b", "", query, flags=re.IGNORECASE
+        ).strip()
         return Plan(
             tasks=[
                 workflow_task,
                 Task(
                     id="policy-context",
                     description="Retrieve general fraud reference guidance",
-                    input={"query": policy_clause},
+                    input={"query": policy_query},
                     metadata={"capability": "retrieval"},
                     depends_on=[workflow_task.id],
                 ),

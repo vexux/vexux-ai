@@ -21,8 +21,6 @@ def build_fraud_investigation_graphs() -> KnowledgeGraphRegistry:
         "customer knowledge graph",
         "customer knowledge graphs",
     )
-    customer_graph.default_node_id = "C1001"
-
     customer_graph.add_node("C1001", label="Customer", properties={"customer_id": "C1001"})
     customer_graph.add_node("C1002", label="Customer", properties={"customer_id": "C1002"})
     customer_graph.add_node("C2001", label="Customer", properties={"customer_id": "C2001"})
@@ -49,8 +47,6 @@ def build_fraud_investigation_graphs() -> KnowledgeGraphRegistry:
         "fraud knowledge graph",
         "fraud knowledge graphs",
     )
-    fraud_graph.default_node_id = "C1001"
-
     fraud_graph.add_node("C1001", label="Customer", properties={"customer_id": "C1001"})
     fraud_graph.add_node("C1002", label="Customer", properties={"customer_id": "C1002"})
     fraud_graph.add_node("C2001", label="Customer", properties={"customer_id": "C2001"})
@@ -74,8 +70,9 @@ create_fraud_investigation_fixture = build_fraud_investigation_graphs
 
 def create_fraud_investigation_request(
     query: str,
-    customer_id: str = "C1001",
-    device_id: str = "D500",
+    *,
+    customer_id: str,
+    device_id: str,
 ) -> MultiGraphRequest:
     """Create an application-scoped multi-graph request against the fraud graph set."""
     return MultiGraphRequest(

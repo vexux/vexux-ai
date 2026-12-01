@@ -90,6 +90,10 @@ class ResponseSynthesizer:
         successful_outputs = [
             observation.output for observation in successful_observations
         ]
+        requires_synthesis = any(
+            bool(getattr(output, "requires_synthesis", False))
+            for output in successful_outputs
+        )
 
         no_context_observed = any(
             isinstance(observation.output, dict)
@@ -139,7 +143,11 @@ class ResponseSynthesizer:
             isinstance(output, dict) and output.get("context_found") is True
             for output in successful_outputs
         )
-        if formatted_outputs and not has_structured_retrieval:
+        if (
+            formatted_outputs
+            and not has_structured_retrieval
+            and not requires_synthesis
+        ):
             output = formatted_outputs[0]
             query_formatter = getattr(output, "to_query_text", None)
             if callable(query_formatter):
@@ -163,6 +171,7 @@ class ResponseSynthesizer:
             len(successful_outputs) == 1
             and not conversation_context
             and not has_single_structured_retrieval
+            and not requires_synthesis
         ):
             formatter = getattr(successful_outputs[0], "to_user_text", None)
             if callable(formatter):

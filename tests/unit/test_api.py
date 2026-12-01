@@ -569,6 +569,190 @@ def test_actual_workflow_preserves_single_customer_api_contract(monkeypatch):
     assert run_calls == ["C1001"]
 
 
+def test_targeted_device_count_uses_one_workflow_execution_without_investigation(
+    monkeypatch,
+):
+    from core.contracts.execution import AgentContext
+
+    workflow = _make_actual_multi_entity_workflow()
+    execute_calls = []
+    run_calls = []
+    original_execute = workflow.execute
+    original_run = workflow.run
+
+    def counted_execute(workflow_input, context):
+        execute_calls.append(workflow_input["query_kind"])
+        return original_execute(workflow_input, context)
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.execute = counted_execute
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+        def run(self, query, session_id=None, user_id=None, request_id=None):
+            task = workflow.plan_query(query)
+            result = workflow.execute(
+                task.input,
+                AgentContext(
+                    request_id=request_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                ),
+            )
+            return AgentResponse(
+                success=True,
+                output="No connected devices were found.",
+                trace=[
+                    Observation(
+                        success=True,
+                        output=result,
+                        metadata={"capability": "workflow"},
+                    )
+                ],
+                metadata={"request_id": request_id},
+            )
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": "How many devices is C1001 connected to?",
+            "session_id": "targeted-device-count",
+            "user_id": "investigator",
+        },
+    )
+
+    body = response.json()
+    assert body["success"] is True
+    assert body["metadata"]["intent"] == "device_count"
+    assert body["output"] == "No connected devices were found."
+    assert body["metadata"]["structured_result"]["calculation"]["value"] == 0
+    assert body["metadata"]["structured_result"]["records"] == []
+    assert execute_calls == ["device_count"]
+    assert run_calls == []
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_intent", "expected_workflow_executions"),
+    [
+        ("What fraud policy applies to C1001?", "policy_query", 0),
+        (
+            "Is C1001's shared device suspicious under our guidelines?",
+            "combined_investigation_policy",
+            1,
+        ),
+        ("Why is C1001 high risk?", "risk_explanation", 1),
+    ],
+)
+def test_policy_and_risk_explanation_requests_use_agent_synthesis(
+    monkeypatch, query, expected_intent, expected_workflow_executions
+):
+    from core.contracts.execution import AgentContext
+
+    workflow = _make_actual_multi_entity_workflow()
+    agent_calls = []
+    workflow_execute_calls = []
+    original_execute = workflow.execute
+
+    def counted_execute(workflow_input, context):
+        workflow_execute_calls.append(workflow_input.get("query_kind"))
+        return original_execute(workflow_input, context)
+
+    workflow.execute = counted_execute
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+
+        def run(self, query, session_id=None, user_id=None, request_id=None):
+            agent_calls.append((query, session_id, user_id, request_id))
+            planned = workflow.plan_query(query)
+            tasks = (
+                planned.tasks
+                if hasattr(planned, "tasks")
+                else [planned]
+                if planned is not None
+                else []
+            )
+            observations = []
+            for task in tasks:
+                if task.metadata.get("capability") == "workflow":
+                    output = workflow.execute(
+                        task.input,
+                        AgentContext(
+                            request_id=request_id,
+                            session_id=session_id,
+                            user_id=user_id,
+                        ),
+                    )
+                    observations.append(
+                        Observation(
+                            success=True,
+                            output=output,
+                            metadata={"capability": "workflow"},
+                        )
+                    )
+                elif task.metadata.get("capability") == "retrieval":
+                    observations.append(
+                        Observation(
+                            success=True,
+                            output={
+                                "context_found": True,
+                                "results": [
+                                    {
+                                        "source": "shared_device_guidelines.md",
+                                        "document_name": "shared_device_guidelines",
+                                        "document": "A shared device is an investigative lead.",
+                                        "score": 0.9,
+                                        "chunk_index": 0,
+                                    }
+                                ],
+                            },
+                            metadata={"capability": "retrieval"},
+                        )
+                    )
+            return AgentResponse(
+                success=True,
+                output="Grounded response",
+                trace=observations,
+                metadata={"request_id": request_id},
+            )
+
+    import api.main as main_module
+    monkeypatch.setattr(main_module, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": query,
+            "session_id": f"synthesis-{expected_intent}",
+            "user_id": "investigator",
+        },
+    )
+
+    body = response.json()
+    assert body["success"] is True
+    assert body["output"] == "Grounded response"
+    assert body["metadata"]["intent"] == expected_intent
+    assert len(agent_calls) == 1
+    assert len(workflow_execute_calls) == expected_workflow_executions
+
+
 def test_mixed_single_customer_request_preserves_investigation_and_marks_request_partial(
     monkeypatch,
 ):

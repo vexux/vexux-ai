@@ -283,6 +283,23 @@ def test_comparison_plan_preserves_three_or_more_entities():
     assert task.input["customer_ids"] == ["C1001", "C1002", "C2001"]
 
 
+def test_comparison_is_partial_when_any_entity_has_incomplete_evidence():
+    from apps.fraud.domain import Customer, FraudComparisonResult, InvestigationResult
+
+    partial_result = InvestigationResult(
+        subject=Customer("C1001"),
+        risk_assessment=None,
+        status="partial",
+    )
+    comparison = FraudComparisonResult(
+        results=[partial_result],
+        requested_entities=["C1001", "C2001"],
+    )
+
+    assert comparison.outcome == "partial"
+    assert comparison.as_dict()["results"][0]["risk_assessment"] is None
+
+
 def test_query_planning_never_treats_other_entity_ids_as_customer_ids():
     from core.contracts.workflow import WorkflowExecutionError
 
@@ -304,6 +321,79 @@ def test_query_planning_never_treats_other_entity_ids_as_customer_ids():
     assert mixed.input["unsupported_entities"] == ["T1001"]
 
 
+def test_device_count_is_a_bounded_deterministic_graph_query():
+    from apps.fraud.domain import FraudQueryResult
+
+    workflow, _ = make_workflow()
+    customer_graph = workflow.service.graph_registry.get("customer_graph")
+    customer_graph.add_node("C2001", label="Customer")
+    customer_graph.add_node("D5002", label="Device")
+    customer_graph.add_relationship("C1001", "D5001", "uses")
+    customer_graph.add_relationship("C1001", "D5002", "uses")
+
+    task = workflow.plan_query("How many devices is C1001 connected to?")
+    assert task is not None
+    assert task.input["query_kind"] == "device_count"
+
+    result = workflow.execute(
+        task.input,
+        AgentContext(request_id="device-count", user_id="investigator"),
+    )
+
+    assert isinstance(result, FraudQueryResult)
+    assert result.calculation == {
+        "name": "distinct_connected_devices",
+        "value": 2,
+        "basis": "Distinct Device nodes connected by USES relationships.",
+    }
+    assert {item["node"]["id"] for item in result.records} == {"D5001", "D5002"}
+
+
+def test_device_count_handles_zero_and_missing_customer_explicitly():
+    from apps.fraud.domain import FraudQueryAggregateResult
+
+    workflow, _ = make_workflow()
+    customer_graph = workflow.service.graph_registry.get("customer_graph")
+    customer_graph.add_node("C2001", label="Customer")
+
+    task = workflow.plan_query("How many devices is C2001 connected to?")
+    assert task is not None
+    result = workflow.execute(
+        task.input,
+        AgentContext(request_id="device-count-zero", user_id="investigator"),
+    )
+    assert result.calculation["value"] == 0
+    assert result.records == []
+
+    missing_task = workflow.plan_query("How many devices is C9999 connected to?")
+    assert missing_task is not None
+    missing_result = workflow.execute(
+        missing_task.input,
+        AgentContext(request_id="device-count-missing", user_id="investigator"),
+    )
+    assert isinstance(missing_result, FraudQueryAggregateResult)
+    assert missing_result.outcome == "partial"
+    assert missing_result.unresolved_entities == ["C9999"]
+    assert missing_result.results == []
+
+
+def test_shared_device_policy_question_plans_graph_and_rag_retrieval():
+    from core.contracts.execution import Plan
+
+    workflow, _ = make_workflow()
+    planned = workflow.plan_query(
+        "Is C1001's shared device suspicious under our guidelines?"
+    )
+
+    assert isinstance(planned, Plan)
+    assert [task.metadata["capability"] for task in planned.tasks] == [
+        "workflow",
+        "retrieval",
+    ]
+    assert planned.tasks[0].input["query_kind"] == "connections"
+    assert "C1001" not in planned.tasks[1].input["query"]
+
+
 def test_execute_rejects_unsupported_customer_identifier_format():
     from core.contracts.workflow import WorkflowExecutionError
 
@@ -322,13 +412,22 @@ def test_execute_rejects_unsupported_customer_identifier_format():
     assert error.value.failure_category == "unsupported_identifier"
 
 
-def test_show_transactions_executes_without_calling_model():
+def test_show_transactions_uses_model_for_grounded_final_synthesis():
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
+        class SynthesisGateway:
+            prompt = None
+
+            def generate(self, prompt, **_kwargs):
+                self.prompt = prompt
+                return "The latest recorded transaction is T1001."
+
+        synthesis_gateway = SynthesisGateway()
         agent.planner.model_gateway.generate = lambda *_args, **_kwargs: (
-            (_ for _ in ()).throw(AssertionError("Model must not plan or format this query."))
+            (_ for _ in ()).throw(AssertionError("Workflow planning must remain deterministic."))
         )
+        agent.response_synthesizer.model_gateway = synthesis_gateway
 
         response = agent.run(
             "show transactions for C1001",
@@ -336,8 +435,35 @@ def test_show_transactions_executes_without_calling_model():
         )
 
     assert response.success is True
-    assert "T1001" in response.output
+    assert response.output == "The latest recorded transaction is T1001."
+    assert synthesis_gateway.prompt is not None
+    assert "T1001" in synthesis_gateway.prompt
+    assert "business_db" in synthesis_gateway.prompt
     assert response.trace[0].metadata["workflow"] == "fraud_investigation"
+
+
+def test_why_high_risk_synthesizes_without_changing_deterministic_assessment():
+    from apps.fraud.demo import create_demo_agent
+
+    class SynthesisGateway:
+        prompt = None
+
+        def generate(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return "The recorded evidence supports the deterministic HIGH classification."
+
+    gateway = SynthesisGateway()
+    with create_demo_agent() as agent:
+        agent.response_synthesizer.model_gateway = gateway
+        response = agent.run("Why is C1001 high risk?", user_id="investigator")
+
+    assert response.success is True
+    result = response.trace[0].output
+    assert result.risk_assessment == "high"
+    assert result.requires_synthesis is True
+    assert response.output.startswith("The recorded evidence")
+    assert gateway.prompt is not None
+    assert "Risk: HIGH" in gateway.prompt
 
 
 @pytest.mark.parametrize(
@@ -353,13 +479,19 @@ def test_other_obvious_fraud_queries_execute_without_model(query, expected):
     from apps.fraud.demo import create_demo_agent
 
     with create_demo_agent() as agent:
+        class SynthesisGateway:
+            def generate(self, prompt, **_kwargs):
+                assert expected in prompt
+                return f"Grounded result includes {expected}."
+
         agent.planner.model_gateway.generate = lambda *_args, **_kwargs: (
-            (_ for _ in ()).throw(AssertionError("Model must not plan or format this query."))
+            (_ for _ in ()).throw(AssertionError("Workflow planning must remain deterministic."))
         )
+        agent.response_synthesizer.model_gateway = SynthesisGateway()
         response = agent.run(query, user_id="investigator")
 
     assert response.success is True
-    assert expected in response.output
+    assert f"Grounded result includes {expected}." in response.output
     assert response.trace[0].metadata["workflow"] == "fraud_investigation"
 
 

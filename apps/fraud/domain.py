@@ -144,6 +144,7 @@ class InvestigationResult:
     )
     unavailable_resources: list[str] = field(default_factory=list)
     finding_details: dict[str, dict[str, Any]] = field(default_factory=dict)
+    requires_synthesis: bool = False
 
     def __post_init__(self):
         if self.status not in {"complete", "partial"}:
@@ -468,6 +469,22 @@ class FraudQueryResult:
     query_label: str
     records: list[dict[str, Any]]
     resources_consulted: list[str]
+    calculation: dict[str, Any] | None = None
+    unsupported_entities: list[str] = field(default_factory=list)
+
+    @property
+    def requires_synthesis(self) -> bool:
+        return True
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "subject_ids": list(self.subject_ids),
+            "query_label": self.query_label,
+            "records": list(self.records),
+            "resources_consulted": list(self.resources_consulted),
+            "calculation": dict(self.calculation) if self.calculation else None,
+            "unsupported_entities": list(self.unsupported_entities),
+        }
 
     def to_user_text(self, *, one_line: bool = False) -> str:
         subjects = ", ".join(self.subject_ids)
@@ -483,7 +500,70 @@ class FraudQueryResult:
             f"Results:\n{records}\n\n"
             f"Resources consulted:\n{', '.join(self.resources_consulted)}"
         )
+        if self.calculation is not None:
+            output += (
+                "\n\nDeterministic calculation:\n"
+                f"{self.calculation['name']}: {self.calculation['value']}"
+            )
+        if self.unsupported_entities:
+            output += (
+                "\n\nUnsupported identifiers not investigated: "
+                + ", ".join(self.unsupported_entities)
+            )
         return " ".join(output.split()) if one_line else output
+
+
+@dataclass
+class FraudQueryAggregateResult:
+    requested_entities: list[str]
+    results: list[FraudQueryResult]
+    unresolved_entities: list[str] = field(default_factory=list)
+    unsupported_entities: list[str] = field(default_factory=list)
+
+    @property
+    def requires_synthesis(self) -> bool:
+        return True
+
+    @property
+    def outcome(self) -> str:
+        return (
+            "partial"
+            if self.unresolved_entities or self.unsupported_entities
+            else "complete"
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "outcome": self.outcome,
+            "requested_entities": list(self.requested_entities),
+            "resolved_entities": [
+                customer_id
+                for result in self.results
+                for customer_id in result.subject_ids
+            ],
+            "unresolved_entities": list(self.unresolved_entities),
+            "unsupported_entities": list(self.unsupported_entities),
+            "results": [result.as_dict() for result in self.results],
+        }
+
+    def to_user_text(self, *, one_line: bool = False) -> str:
+        lines = [
+            f"Targeted query outcome: {self.outcome.upper()}",
+            f"Requested customers: {', '.join(self.requested_entities)}",
+        ]
+        for result in self.results:
+            lines.append(result.to_user_text())
+        if self.unresolved_entities:
+            lines.append(
+                "Unresolved customers: " + ", ".join(self.unresolved_entities)
+            )
+        if self.unsupported_entities:
+            lines.append(
+                "Unsupported identifiers not investigated: "
+                + ", ".join(self.unsupported_entities)
+            )
+        text = "\n\n".join(lines)
+        return " ".join(text.split()) if one_line else text
 
 
 @dataclass
@@ -601,6 +681,32 @@ class FraudAggregateInvestigationResult:
 @dataclass
 class FraudComparisonResult:
     results: list[InvestigationResult]
+    requested_entities: list[str] = field(default_factory=list)
+    unresolved_entities: list[str] = field(default_factory=list)
+
+    @property
+    def requires_synthesis(self) -> bool:
+        return True
+
+    @property
+    def outcome(self) -> str:
+        return (
+            "partial"
+            if self.unresolved_entities
+            or any(result.status == "partial" for result in self.results)
+            else "complete"
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "outcome": self.outcome,
+            "requested_entities": list(self.requested_entities),
+            "resolved_entities": [
+                result.subject.customer_id for result in self.results
+            ],
+            "unresolved_entities": list(self.unresolved_entities),
+            "results": [result.as_dict() for result in self.results],
+        }
 
     def to_user_text(self, *, one_line: bool = False) -> str:
         lines = [

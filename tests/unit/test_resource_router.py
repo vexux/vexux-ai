@@ -71,7 +71,9 @@ def router():
 
 
 def test_routes_single_and_multiple_registered_resources():
-    result = router().route("read from fraud graph")
+    with pytest.raises(ValueError, match="requires an explicit entity identifier"):
+        router().route("read from fraud graph")
+    result = router().route("read from fraud graph for C1001")
     assert [item.name for item in result.selections] == ["fraud_graph"]
     result = router().route("customer graph, fraud graph and sqlite db for C1001")
     assert [item.name for item in result.selections] == ["customer_graph", "fraud_graph", "business_db"]
@@ -91,8 +93,8 @@ def test_routes_single_and_multiple_registered_resources():
     ],
 )
 def test_routes_metadata_aliases_case_insensitively_and_deduplicates(query, expected):
-    result = router().route(query)
-    assert [item.name for item in result.selections] == expected
+    result = router().select(query)
+    assert [item.name for item in result] == expected
 
 
 def test_no_resource_preserves_default_and_unknown_is_controlled():

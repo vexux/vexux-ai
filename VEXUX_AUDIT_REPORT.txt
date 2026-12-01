@@ -3127,3 +3127,69 @@ was not changed or formatted; tests were not run; no model, database, or
 browser runtime was exercised; no dependencies were installed; and no commit
 or push was made. The findings and recommendations are for review before a
 separate implementation task.
+
+Vexux-AI: Intent-Aware Fraud Query Routing — Implementation and Validation
+==========================================================================
+Date: 2026-12-01
+Mode: Implementation follow-up to the preceding architecture audit.
+
+Summary
+-------
+The intent-aware routing and targeted retrieval work described in the
+preceding audit has been implemented. Full investigation remains a separate
+deterministic workflow; targeted operational questions use bounded workflow
+operations; policy-only and mixed policy questions can use the existing Agent
+and RAG path. Existing Agent, workflow, execution, resource, and synthesis
+components were extended or reused rather than introducing a second planner
+or execution manager.
+
+Implementation changes
+----------------------
+- `api/main.py`: added intent-aware request routing, explicit customer
+  follow-up handling, unsupported-identifier reporting, and serialization of
+  structured workflow results, RAG retrieval status, and request-level
+  partial completion. Preserved distinct investigation and request status.
+- `apps/fraud/workflow.py` and `apps/fraud/domain.py`: added targeted query
+  planning and result representation for supported transaction, alert,
+  account, connection, device-count, comparison, policy, and mixed-source
+  cases. SQL operations remain parameterized and bounded; device counts are
+  computed deterministically. Partial graph evidence remains partial.
+- `agent/response_synthesizer.py`: added support for a generic
+  `requires_synthesis` marker so a single structured targeted result can be
+  synthesized without placing fraud-specific routing in core synthesis.
+- `core/knowledge/resource_router.py`, `apps/fraud/real.py`, and
+  `apps/fraud/composition.py`: removed implicit default-customer graph
+  selection; graph requests now require explicit entity identifiers.
+- Updated the multi-graph history demo caller and relevant API, workflow,
+  RAG, multi-graph, and resource-router tests.
+- Updated `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md`, and `docs/ROADMAP.md`.
+
+Validation actually performed
+-----------------------------
+- Focused command:
+  `.\.venv\Scripts\python.exe -m pytest tests\unit\test_api.py tests\unit\test_fraud_rag.py tests\unit\test_fraud_workflow.py -q`
+  Result: **87 passed**.
+- Broad backend command, excluding tests requiring unavailable optional
+  dependencies and the Mistral configuration test:
+  `.\.venv\Scripts\python.exe -m pytest tests -q --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py -k "not dotenv_mistral_configuration_selects_mistral_provider"`
+  Result: **544 passed, 1 skipped, 1 deselected**.
+- Python compilation:
+  `.\.venv\Scripts\python.exe -m compileall -q api agent apps core models rag tests`
+  Result: passed.
+- `git diff --check`: passed.
+- An unrestricted full test invocation was attempted but collection stopped
+  because `mistralai` and `datasets` are not installed. No dependencies were
+  installed. The Mistral configuration test also requires `mistralai`; it was
+  excluded from the passing broad run for that reason.
+
+Remaining limitations and verification boundaries
+--------------------------------------------------
+- Tests used repository test resources; no live production SQLite or Neo4j
+  database was queried, and no model inference was run. Actual deployed
+  service connectivity and inference behavior are therefore unverified.
+- No frontend files were changed in this implementation, so no frontend
+  production build was run. Browser interaction was not performed.
+- The test run reports existing deprecation warnings for `datetime.utcnow()`
+  and a pytest collection warning; these were not part of this routing change.
+- No dependencies were installed, no database was reset or regenerated, and
+  no commit or push was performed.

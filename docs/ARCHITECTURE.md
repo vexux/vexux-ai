@@ -90,6 +90,18 @@ The workflow owns conditional fraud-specific continuation and bounded
 replanning under `apps/fraud/`; it does not alter the generic Agent scheduler or
 move factual correlation into a model.
 
+The fraud API asks that workflow for an intent plan before execution. Explicit
+investigations remain on the deterministic investigation path; targeted SQL
+and graph questions execute bounded, parameterized operations through the same
+workflow and are synthesized by the configured ModelGateway. Device counts
+are calculated from distinct connected `Device` nodes before synthesis.
+Policy-only requests use RAG, while mixed operational/reference questions use
+the workflow and RAG as separate tasks. Supported customer IDs are restricted
+to the dataset's `C####` convention, and graph retrieval never substitutes a
+default customer when the request lacks an explicit identifier. Request status
+and individual investigation status remain separate when identifiers are
+unsupported or evidence is partial.
+
 The generic multi-graph executor returns registered graph results and evidence.
 Application-specific result correlation and presentation are injected by the
 application composition; core does not infer domain schemas or entity meanings.

@@ -37,7 +37,11 @@ def test_synthetic_data_relationships():
 
 
 def test_multi_graph_request_validation():
-    request = create_fraud_investigation_request("Investigate customer C1001")
+    request = create_fraud_investigation_request(
+        "Investigate customer C1001",
+        customer_id="C1001",
+        device_id="D500",
+    )
     assert len(request.requests) == 4
     assert request.requests[0].graph_name == "customer_graph"
     assert request.requests[1].graph_name == "fraud_graph"
@@ -62,7 +66,11 @@ def test_execution_manager_multi_graph_request_executes_both_graphs():
         knowledge_graph_registry=registry,
         graph_result_processor=process_investigation_graph_results,
     )
-    request = create_fraud_investigation_request("Investigate customer C1001 and identify associated accounts, fraud cases, and devices.")
+    request = create_fraud_investigation_request(
+        "Investigate customer C1001 and identify associated accounts, fraud cases, and devices.",
+        customer_id="C1001",
+        device_id="D500",
+    )
     task = Task(
         id="multi-graph-1",
         description="multi graph lookup",
@@ -90,7 +98,11 @@ def test_execution_manager_multi_graph_request_executes_both_graphs():
 
 def test_cross_graph_correlation_uses_explicit_identifiers_only():
     registry = build_fraud_investigation_graphs()
-    request = create_fraud_investigation_request("Investigate customer C1001")
+    request = create_fraud_investigation_request(
+        "Investigate customer C1001",
+        customer_id="C1001",
+        device_id="D500",
+    )
     result = execute_multi_graph_request(registry, request)
     correlation = correlate_investigation_graph_results(result["results"], customer_id="C1001")
 
@@ -103,7 +115,11 @@ def test_cross_graph_correlation_uses_explicit_identifiers_only():
 
 def test_generic_multi_graph_execution_returns_schema_neutral_results_and_evidence():
     registry = build_fraud_investigation_graphs()
-    request = create_fraud_investigation_request("Investigate customer C1001")
+    request = create_fraud_investigation_request(
+        "Investigate customer C1001",
+        customer_id="C1001",
+        device_id="D500",
+    )
 
     result = execute_multi_graph_request(registry, request)
 

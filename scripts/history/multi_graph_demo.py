@@ -13,7 +13,9 @@ from apps.fraud.graph_correlation import correlate_investigation_graph_results
 def main() -> None:
     registry = build_fraud_investigation_graphs()
     request = create_fraud_investigation_request(
-        "Investigate customer C1001 and identify their associated accounts, fraud cases, and any devices that connect them to other customers."
+        "Investigate customer C1001 and identify their associated accounts, fraud cases, and any devices that connect them to other customers.",
+        customer_id="C1001",
+        device_id="D500",
     )
     result = execute_multi_graph_request(registry, request)
     correlated = correlate_investigation_graph_results(
