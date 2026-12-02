@@ -1157,6 +1157,50 @@ def test_fraud_payload_adds_sqlite_evidence_and_keeps_mysql_compatibility():
     assert payload["mysql"] == payload["sqlite"]
 
 
+def test_fraud_payload_preserves_customer_and_merchant_names_with_existing_contract():
+    import json
+
+    from apps.fraud.domain import Customer, InvestigationResult
+    from core.contracts.evidence import Evidence, EvidenceSet
+    import api.main as main_module
+
+    transaction = {
+        "transaction_id": "T11001",
+        "account_id": "A1001",
+        "customer_id": "C1001",
+        "merchant_id": "M7001",
+        "merchant_name": "Northwind Electronics",
+        "customer_name": "Alice Smith",
+        "amount": 1299.99,
+        "currency": "GBP",
+        "occurred_at": "2025-01-10T10:32:00+00:00",
+        "status": "approved",
+    }
+    evidence = EvidenceSet(items=[
+        Evidence(
+            "business_db",
+            json.dumps({"results": [transaction]}),
+            "structured_data",
+            {"step_id": "transactions"},
+        )
+    ])
+    result = InvestigationResult(
+        Customer("C1001", "Alice Smith", "high"),
+        risk_assessment="high",
+        supporting_evidence=evidence,
+    )
+
+    payload = main_module._build_investigation_payload(result, "request-names")
+
+    assert payload["summary"]["customer_id"] == "C1001"
+    assert payload["summary"]["customer_name"] == "Alice Smith"
+    assert payload["summary"]["risk_assessment"] == "high"
+    assert payload["sqlite"]["transactions"] == [transaction]
+    assert payload["mysql"] == payload["sqlite"]
+    assert payload["request_id"] == "request-names"
+    assert payload["deterministic_assessment"] is True
+
+
 def test_investigation_payload_exposes_only_recorded_sanitized_activity_fields():
     from apps.fraud.domain import Customer, InvestigationResult
     import api.main as main_module

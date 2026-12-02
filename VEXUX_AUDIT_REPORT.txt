@@ -3922,3 +3922,77 @@ Validation
   roles; it does not certify performance or broader inference reliability.
 - `git diff --check`: **passed**. No CSRF origin was added or changed. No
   dependencies were installed; no commit or push was made.
+
+Investigation Report Customer Names and Entity Presentation
+==========================================================
+Date: 2026-12-02
+
+Root cause and data flow
+-----------------------
+- The investigation service already read a customer `name` from the customer
+  graph and `InvestigationResult.as_dict()` preserved the subject name. The API
+  already projected that value into `summary.customer_name`; the frontend
+  report had ignored it and displayed only the customer ID.
+- The canonical generator stores customer `full_name` on graph nodes and
+  merchant names in SQLite. Both the direct investigation query and the
+  standard workflow query previously returned transaction merchant IDs without
+  joining merchant records. The fail-closed/partial retrieval path also used a
+  separate transaction query without either name join.
+
+Changes made
+------------
+- `apps/fraud/investigation.py` resolves customer name from Neo4j `name` or
+  `full_name`, then from SQLite transaction rows when graph names are absent.
+  Complete and fail-closed transaction queries now use bounded left joins to
+  `merchants` and `customers`, projecting `merchant_name` and `customer_name`
+  without per-transaction lookups.
+- `apps/fraud/workflow.py` applies the same joins in the normal transaction
+  workflow step. Existing customer IDs, transaction fields, risk fields,
+  evidence provenance, and deterministic scoring remain unchanged.
+- `frontend/src/components/InvestigationReport.tsx` now displays the customer
+  name prominently with the customer ID, merchant name with merchant ID, and
+  names for related graph entities only when supplied in the response.
+  `frontend/src/investigationPresentation.ts` centralizes these display rules;
+  missing names fall back to their IDs.
+- `apps/fraud/data/sqlite/demo.sql` now declares the customer and merchant
+  tables required by the joined test/demo queries. It adds no name mappings or
+  data rows.
+- Added service, dataset, API payload, and frontend presentation regression
+  tests. API response field names remain compatible; deterministic risk
+  assertions remain unchanged.
+
+Validation
+----------
+- Canonical generated dataset test, including Alice Smith, Bob Jones,
+  Northwind Electronics, and unchanged risk outcomes: **1 passed**; entire
+  dataset test file: **9 passed**.
+- Focused service tests for Neo4j names, SQLite fallback, complete/partial
+  joined queries, and workflow query: **5 passed, 14 deselected**.
+- Entire workflow test file: **35 passed**. It emitted **354 existing UTC
+  deprecation warnings**.
+- API response contract/name projection test: **1 passed, 36 deselected**.
+- Entire investigation-service test file: **17 passed, 2 failed**. The two
+  failures are existing authorization-message expectation mismatches: tests
+  expect `fraud_graph`, while authorization rejects the earlier
+  `customer_graph` access. Authorization was not changed in this task.
+- Frontend display helper tests: **5 passed**.
+- Frontend production build (`tsc -b && vite build`): **passed**.
+- Python compile checks: **passed**. Pylance reported no diagnostics in the
+  changed investigation service or workflow modules.
+- `git diff --check`: **passed**. Generated TypeScript build metadata was
+  restored; no dependencies were installed and no commit or push was made.
+
+Browser verification and limitation
+-----------------------------------
+- At `http://localhost:5176`, Admin login succeeded and an actual C1001
+  investigation completed. The report displayed **Alice Smith** and
+  **Customer ID: C1001**, with the existing **HIGH** deterministic assessment.
+- In the detailed transaction table, the browser displayed merchant IDs such
+  as `M7001` but not `Northwind Electronics`. Therefore live browser
+  verification of merchant-name presentation **did not pass**. Automated
+  tests validate the joined source rows, workflow projection, API payload
+  serialization, and frontend formatter, but the currently running local
+  backend response did not demonstrate the new merchant-name field. Whether
+  this is due to the running backend process or its active data source was not
+  established; reload/restart the local backend and repeat the C1001 check
+  before claiming end-to-end merchant-name verification.

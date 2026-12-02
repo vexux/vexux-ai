@@ -4,6 +4,7 @@ import pytest
 
 from apps.fraud.domain import Customer, InvestigationResult, Transaction
 from apps.fraud.investigation import FraudInvestigationService
+from apps.fraud.workflow import FraudInvestigationPlanner
 from apps.fraud.identity import DEFAULT_ACTOR
 from apps.fraud.policy import FraudPolicy
 from core.contracts.evidence import Evidence, EvidenceSet
@@ -72,6 +73,129 @@ def test_domain_entity_validation_and_result_contract():
         Transaction("T1", "C1001", -1, "approved")
     result = InvestigationResult(Customer("C1001"), risk_assessment="medium")
     assert result.as_dict()["subject"]["customer_id"] == "C1001"
+
+
+def test_investigation_result_preserves_customer_name_from_neo4j_properties():
+    service, _ = make_service()
+
+    result = service.build_result(
+        customer_node={
+            "id": "C1001",
+            "properties": {"full_name": "Alice Smith", "risk_level": "high"},
+        },
+        fraud_neighbors=[],
+        transaction_rows=[],
+        alert_rows=[],
+        investigation_rows=[],
+    )
+
+    assert result.subject.name == "Alice Smith"
+    assert result.subject.risk_level == "high"
+    assert result.as_dict()["subject"] == {
+        "customer_id": "C1001",
+        "name": "Alice Smith",
+        "risk_level": "high",
+    }
+
+
+def test_partial_result_uses_sqlite_customer_name_when_graph_name_is_missing():
+    service, _ = make_service()
+
+    result = service.build_partial_result(
+        "C1001",
+        graph_availability={"customer_graph": "available", "fraud_graph": "unavailable"},
+        transaction_rows=[{"customer_name": "Alice Smith"}],
+        alert_rows=[],
+        investigation_rows=[],
+        evidence=EvidenceSet(),
+        resources_consulted=["business_db"],
+        customer_node={"id": "C1001", "properties": {}},
+    )
+
+    assert result.status == "partial"
+    assert result.subject.name == "Alice Smith"
+    assert result.risk_assessment is None
+    assert result.as_dict()["subject"]["name"] == "Alice Smith"
+
+
+def test_fail_closed_partial_retrieval_projects_customer_and_merchant_names():
+    source = FakeSource({
+        "transactions": [
+            {
+                "transaction_id": "T1",
+                "customer_id": "C1001",
+                "merchant_id": "M7001",
+                "merchant_name": "Northwind Electronics",
+                "customer_name": "Alice Smith",
+                "amount": Decimal("1300"),
+                "currency": "GBP",
+                "occurred_at": "2025-01-10T10:32:00+00:00",
+                "status": "approved",
+            },
+        ],
+        "alerts": [],
+        "investigations": [],
+    })
+    service, _ = make_service(source)
+    service.fail_closed_graph_evidence = True
+
+    def unavailable_customer_node(_customer_id):
+        raise RuntimeError("customer graph is unavailable")
+
+    service.graph_registry.get("customer_graph").get_node = unavailable_customer_node
+    result = service.investigate("C1001", actor="investigator")
+
+    transaction_query = source.queries[0][0]
+    assert "LEFT JOIN merchants AS m" in transaction_query
+    assert "m.merchant_name AS merchant_name" in transaction_query
+    assert "LEFT JOIN customers AS c" in transaction_query
+    assert "c.full_name AS customer_name" in transaction_query
+    assert result.status == "partial"
+    assert result.subject.name == "Alice Smith"
+    assert result.as_dict()["evidence"][0]["content"].find(
+        "Northwind Electronics"
+    ) >= 0
+
+
+def test_transaction_projection_joins_merchant_and_customer_names():
+    source = FakeSource({
+        "transactions": [
+            {
+                "transaction_id": "T1",
+                "customer_id": "C1001",
+                "merchant_id": "M7001",
+                "merchant_name": "Northwind Electronics",
+                "customer_name": "Alice Smith",
+                "amount": Decimal("1300"),
+                "currency": "GBP",
+                "occurred_at": "2025-01-10T10:32:00+00:00",
+                "status": "approved",
+            },
+        ],
+        "alerts": [],
+        "investigations": [],
+    })
+    service, _ = make_service(source)
+    result = service.investigate("C1001", actor="investigator")
+
+    query = source.queries[0][0]
+    assert "LEFT JOIN merchants AS m" in query
+    assert "m.merchant_name AS merchant_name" in query
+    assert "c.full_name AS customer_name" in query
+    assert result.subject.name == "Alice"
+    assert result.risk_assessment == "medium"
+
+
+def test_workflow_transaction_step_projects_names_with_one_bounded_join():
+    plan = FraudInvestigationPlanner().create_plan("C1001")
+    transaction_query = next(
+        step.input["query"] for step in plan.steps if step.id == "transactions"
+    )
+
+    assert "LEFT JOIN merchants AS m" in transaction_query
+    assert "m.merchant_name AS merchant_name" in transaction_query
+    assert "c.full_name AS customer_name" in transaction_query
+    assert "WHERE t.customer_id = %s" in transaction_query
 
 
 def test_complete_narrative_uses_only_recorded_facts_and_qualifies_shared_device():

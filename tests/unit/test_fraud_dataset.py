@@ -191,15 +191,37 @@ def test_generated_sqlite_and_graph_fixtures_preserve_deterministic_risk(tmp_pat
             )
         graphs.register(graph)
 
+    class CapturingBusinessSource:
+        name = "business_db"
+        description = "canonical generated SQLite dataset"
+        capabilities = ["structured_query"]
+
+        def __init__(self):
+            self.source = SQLKnowledgeSource(
+                SQLiteBackend(str(repository.database_path))
+            )
+            self.transaction_rows = {}
+
+        def retrieve(self, query, parameters=None):
+            rows = self.source.retrieve(query, parameters=parameters)
+            if "FROM transactions AS t" in query:
+                self.transaction_rows[parameters[0]] = rows
+            return rows
+
     sources = KnowledgeSourceRegistry()
-    source = SQLKnowledgeSource(SQLiteBackend(str(repository.database_path)))
-    source.name = "business_db"
+    source = CapturingBusinessSource()
     sources.register(source)
     service = FraudInvestigationService(graphs, sources, FraudPolicy())
 
     alice = service.investigate("C1001", actor="investigator")
     bob = service.investigate("C1002", actor="investigator")
 
+    assert alice.subject.name == "Alice Smith"
+    assert bob.subject.name == "Bob Jones"
+    assert any(
+        row["merchant_name"] == "Northwind Electronics"
+        for row in source.transaction_rows["C1001"]
+    )
     assert alice.risk_assessment == "high"
     assert alice.metadata["transaction_count"] == 5
     assert alice.metadata["alert_count"] == 2

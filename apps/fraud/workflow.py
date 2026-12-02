@@ -145,9 +145,19 @@ class FraudInvestigationPlanner:
                 ),
                 InvestigationStep(
                     "transactions", "retrieve", "business_db",
-                    {"query": "SELECT transaction_id, account_id, customer_id, merchant_id, amount, status "
-                              "FROM transactions WHERE customer_id = %s ORDER BY occurred_at",
-                     "source": "business_db", "parameters": (customer_id,)},
+                    {
+                        "query": (
+                            "SELECT t.transaction_id, t.account_id, t.customer_id, "
+                            "t.merchant_id, m.merchant_name AS merchant_name, "
+                            "c.full_name AS customer_name, t.amount, t.currency, "
+                            "t.occurred_at, t.status FROM transactions AS t "
+                            "LEFT JOIN merchants AS m ON m.merchant_id = t.merchant_id "
+                            "LEFT JOIN customers AS c ON c.customer_id = t.customer_id "
+                            "WHERE t.customer_id = %s ORDER BY t.occurred_at"
+                        ),
+                        "source": "business_db",
+                        "parameters": (customer_id,),
+                    },
                     "transactions", max_retries=self.max_retries_per_step,
                 ),
                 InvestigationStep(

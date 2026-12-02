@@ -38,6 +38,29 @@ class FraudInvestigationService:
             raise PermissionError(f"Unauthorized access to {resource_type}: {resource_name}")
 
     @staticmethod
+    def _customer_name(
+        customer_node: dict[str, Any] | None,
+        transaction_rows: list[dict[str, Any]],
+    ) -> str | None:
+        properties = (customer_node or {}).get("properties", {})
+        candidates = [
+            properties.get("name"),
+            properties.get("full_name"),
+            *(
+                row.get("customer_name") or row.get("full_name")
+                for row in transaction_rows
+            ),
+        ]
+        return next(
+            (
+                candidate.strip()
+                for candidate in candidates
+                if isinstance(candidate, str) and candidate.strip()
+            ),
+            None,
+        )
+
+    @staticmethod
     def _add_graph_evidence(
         evidence: EvidenceSet,
         source: str,
@@ -64,7 +87,11 @@ class FraudInvestigationService:
         customer_id = customer_node.get("id")
         if not isinstance(customer_id, str) or not customer_id.strip():
             raise ValueError("customer_node must contain a non-empty id.")
-        subject = Customer(customer_id, properties.get("name"), properties.get("risk"))
+        subject = Customer(
+            customer_id,
+            self._customer_name(customer_node, transaction_rows),
+            properties.get("risk", properties.get("risk_level")),
+        )
         evidence = evidence or EvidenceSet()
         transactions = [
             Transaction(
@@ -195,7 +222,11 @@ class FraudInvestigationService:
             if status == "not_checked"
         ]
         return InvestigationResult(
-            subject=Customer(customer_id, properties.get("name"), properties.get("risk")),
+            subject=Customer(
+                customer_id,
+                self._customer_name(customer_node, transaction_rows),
+                properties.get("risk", properties.get("risk_level")),
+            ),
             findings=[
                 "Investigation is incomplete because required Neo4j graph evidence is unavailable."
             ],
@@ -232,8 +263,13 @@ class FraudInvestigationService:
         query_rows = (
             (
                 "transactions",
-                "SELECT transaction_id, account_id, customer_id, merchant_id, amount, currency, occurred_at, status "
-                "FROM transactions WHERE customer_id = %s ORDER BY occurred_at",
+                "SELECT t.transaction_id, t.account_id, t.customer_id, t.merchant_id, "
+                "m.merchant_name AS merchant_name, c.full_name AS customer_name, "
+                "t.amount, t.currency, t.occurred_at, t.status "
+                "FROM transactions AS t "
+                "LEFT JOIN merchants AS m ON m.merchant_id = t.merchant_id "
+                "LEFT JOIN customers AS c ON c.customer_id = t.customer_id "
+                "WHERE t.customer_id = %s ORDER BY t.occurred_at",
             ),
             (
                 "fraud_alerts",
@@ -384,8 +420,13 @@ class FraudInvestigationService:
 
         business_db = self.source_registry.get("business_db")
         transaction_rows = business_db.retrieve(
-            "SELECT transaction_id, account_id, customer_id, merchant_id, amount, currency, occurred_at, status "
-            "FROM transactions WHERE customer_id = %s ORDER BY occurred_at",
+            "SELECT t.transaction_id, t.account_id, t.customer_id, t.merchant_id, "
+            "m.merchant_name AS merchant_name, c.full_name AS customer_name, "
+            "t.amount, t.currency, t.occurred_at, t.status "
+            "FROM transactions AS t "
+            "LEFT JOIN merchants AS m ON m.merchant_id = t.merchant_id "
+            "LEFT JOIN customers AS c ON c.customer_id = t.customer_id "
+            "WHERE t.customer_id = %s ORDER BY t.occurred_at",
             parameters=(customer_id,),
         )
         alert_rows = business_db.retrieve(

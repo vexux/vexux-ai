@@ -6,6 +6,16 @@ CREATE TABLE accounts (
 INSERT INTO accounts VALUES ('A100', 'C1001', 'active');
 INSERT INTO accounts VALUES ('A200', 'C1002', 'active');
 
+CREATE TABLE customers (
+    customer_id TEXT PRIMARY KEY,
+    full_name TEXT
+);
+
+CREATE TABLE merchants (
+    merchant_id TEXT PRIMARY KEY,
+    merchant_name TEXT
+);
+
 CREATE TABLE transactions (
     transaction_id TEXT,
     account_id TEXT,

@@ -17,6 +17,11 @@ import type {
   InvestigationNarrative,
   InvestigationReport as Report,
 } from '../types'
+import {
+  customerDisplayName,
+  merchantDisplayName,
+  relatedEntityDisplayName,
+} from '../investigationPresentation'
 import EvidencePanel from './EvidencePanel'
 
 type ViewMode = 'concise' | 'detailed' | 'technical'
@@ -146,7 +151,7 @@ function EvidenceTables({ report }: { report: Report }) {
           { key: 'status', label: 'Status' },
           { key: 'occurred_at', label: 'Occurred', render: (row) => formatTimestamp(row.occurred_at) },
           { key: 'account_id', label: 'Account' },
-          { key: 'merchant_id', label: 'Merchant' },
+          { key: 'merchant_id', label: 'Merchant', render: merchantDisplayName },
         ]} />
       </section>
       <section>
@@ -173,6 +178,7 @@ function EvidenceTables({ report }: { report: Report }) {
 
 function NarrativeCard({
   customerId,
+  customerName,
   riskAssessment,
   narrative,
   mode,
@@ -180,6 +186,7 @@ function NarrativeCard({
   signals,
 }: {
   customerId: string
+  customerName?: string | null
   riskAssessment: string | null
   narrative: InvestigationNarrative
   mode: ViewMode
@@ -200,8 +207,9 @@ function NarrativeCard({
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-300"><FileText aria-hidden="true" className="h-4 w-4" /> Investigation overview</p>
-              <h2 id="investigation-overview" className="mt-2 text-xl font-bold sm:text-2xl">{narrative.headline}</h2>
-              <p className="mt-1 text-sm text-slate-300">Customer {customerId}</p>
+              <h2 id="investigation-overview" className="mt-2 text-xl font-bold sm:text-2xl">{customerDisplayName(customerName, customerId)}</h2>
+              <p className="mt-1 text-sm text-slate-300">Customer ID: {customerId}</p>
+              <p className="mt-1 text-xs text-slate-400">{narrative.headline}</p>
             </div>
             <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold uppercase ${riskStyles[narrative.deterministic_assessment && riskAssessment ? riskAssessment : 'unavailable'] ?? riskStyles.unavailable}`}>
               <RiskIcon aria-hidden="true" className="h-4 w-4" />
@@ -361,7 +369,7 @@ export default function InvestigationReport({
         </div>
       </div>
 
-      <NarrativeCard customerId={summary.customer_id} riskAssessment={summary.risk_assessment} narrative={narrative} mode={mode} findings={summary.findings ?? []} signals={summary.contributing_signals ?? []} />
+      <NarrativeCard customerId={summary.customer_id} customerName={summary.customer_name} riskAssessment={summary.risk_assessment} narrative={narrative} mode={mode} findings={summary.findings ?? []} signals={summary.contributing_signals ?? []} />
 
       <section aria-labelledby="source-availability" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 id="source-availability" className="flex items-center gap-2 text-sm font-bold text-slate-900"><Database aria-hidden="true" className="h-4 w-4 text-blue-600" /> Data sources and availability</h3>
@@ -389,15 +397,15 @@ export default function InvestigationReport({
                 {graph.relationships.map((relationship, index) => (
                   <article key={String(relationship.id ?? index)} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
                     <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="font-semibold text-slate-800">{value(relationship, ['source'])}</span>
+                      <span className="font-semibold text-slate-800">{relatedEntityDisplayName(value(relationship, ['source']), graph.nodes, summary.customer_id, summary.customer_name)}</span>
                       <span className="rounded-md bg-blue-100 px-2 py-1 text-xs font-bold text-blue-800">{value(relationship, ['type'])}</span>
                       <span aria-label={value(relationship, ['direction'])} className="text-blue-600">{relationship.direction === 'incoming' ? '←' : relationship.direction === 'outgoing' ? '→' : '↔'}</span>
-                      <span className="font-semibold text-slate-800">{value(relationship, ['target'])}</span>
+                      <span className="font-semibold text-slate-800">{relatedEntityDisplayName(value(relationship, ['target']), graph.nodes, summary.customer_id, summary.customer_name)}</span>
                     </div>
                     {Object.keys((relationship.properties as Record<string, unknown> | undefined) ?? {}).length > 0 && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">{Object.entries((relationship.properties as Record<string, unknown>) ?? {}).map(([key, item]) => <div key={key}><dt className="inline font-medium capitalize">{key.replaceAll('_', ' ')}: </dt><dd className="inline">{typeof item === 'object' ? JSON.stringify(item) : String(item)}</dd></div>)}</dl>}
                   </article>
                 ))}
-                {graph.nodes.length > 0 && <div><h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Connected nodes</h4><div className="flex flex-wrap gap-2">{graph.nodes.map((node, index) => <span key={`${value(node, ['id'])}-${index}`} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"><Network aria-hidden="true" className="mr-1.5 inline h-3.5 w-3.5 text-blue-600" />{value(node, ['id'])}{value(node, ['type', 'label']) !== '—' ? ` · ${value(node, ['type', 'label'])}` : ''}</span>)}</div></div>}
+                {graph.nodes.length > 0 && <div><h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Connected nodes</h4><div className="flex flex-wrap gap-2">{graph.nodes.map((node, index) => <span key={`${value(node, ['id'])}-${index}`} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"><Network aria-hidden="true" className="mr-1.5 inline h-3.5 w-3.5 text-blue-600" />{relatedEntityDisplayName(value(node, ['id']), graph.nodes, summary.customer_id, summary.customer_name)}{value(node, ['type', 'label']) !== '—' ? ` · ${value(node, ['type', 'label'])}` : ''}</span>)}</div></div>}
               </div>
             )}
           </EvidencePanel>
