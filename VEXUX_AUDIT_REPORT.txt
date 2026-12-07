@@ -4449,3 +4449,82 @@ Phase 4 final review and closure fixes
   checks passing. Browser-only behavior remains unverified for the reasons
   above; no authorization, deterministic classification, or Phase 5 work was
   changed.
+
+Vexux AI: Phase 5 - Regression Verification and Acceptance
+---------------------------------------------------------
+- Scope and source changes:
+  - Work was performed on `prod` at base commit
+    `0b9c173347640b5a14d8865321203371cf9a13c1`.
+  - Corrected stale test/evaluation seams and expectations only. The API
+    endpoint, authorization policy, deterministic classification, provider
+    selection, scoring, and CI workflow were not changed.
+  - `tests/integration/test_api_operational_readiness.py` and
+    `evaluation/runner.py` now patch `api.main.get_agent` directly, matching
+    the legacy endpoint's direct factory call rather than installing an
+    ineffective FastAPI dependency override.
+  - `tests/unit/test_config.py` explicitly selects the fake provider for its
+    config-cache test. Support fixtures and investigation tests now expect
+    denial at `customer_graph`, the first protected resource.
+  - Provider diagnostics and Qwen3 environment-expansion tests use
+    platform-independent path/environment conventions.
+    `tests/unit/test_training_pipeline.py` mocks CUDA capability for its
+    optional 4-bit configuration test; that module could not be collected in
+    this environment because `datasets` is not installed.
+  - `tests/unit/test_demo_auth.py` now explicitly sends the issued session
+    token after advancing time and asserts the server's `Max-Age=0` cookie.
+    The prior test relied on the HTTP client's cookie jar to send a cookie
+    after the test clock had expired it, so the request reached the server
+    without a token and could not exercise the server's expired-token
+    clearing path. This was a test-fixture issue; authentication middleware
+    was not modified.
+- CI baseline (remote, before these local corrections):
+  - GitHub Actions run `47812314721` for the base commit failed in pytest:
+    **10 failed, 673 passed, 6 skipped**; deterministic evaluation was
+    skipped after the pytest step failed.
+  - The earlier run `47805461273` also failed. No new remote run was triggered:
+    all corrections remain uncommitted and were not pushed, so the remote CI
+    status still describes the unchanged base commit.
+- Tests and checks actually executed after the corrections:
+  - From the repository root, with the CI environment variables and
+    `MODEL_PROVIDER=fake`:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py -k 'not test_dotenv_mistral_configuration_selects_mistral_provider'`
+    Result: **668 passed, 1 skipped, 1 deselected** in 49.29 seconds.
+    `tests/unit/test_mistral_provider.py` and
+    `tests/unit/test_training_pipeline.py` were excluded because their
+    optional `mistralai` and `datasets` packages are absent; no packages were
+    installed. The Mistral-provider configuration test was deselected for the
+    same missing optional dependency.
+  - From the repository root, with the CI environment variables and
+    `MODEL_PROVIDER=fake`:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m evaluation`
+    Result: **44/44 passed**, across API, calculator, failure-replanning,
+    general, invalid-tool, multi-task, multi-tool, retrieval, and session
+    categories.
+  - From `frontend`:
+    `node --experimental-strip-types --test tests/*.test.mjs tests/*.test.cjs`
+    Result: **42 passed, 0 failed**.
+  - From `frontend`:
+    `npm run build`
+    Result: **passed**; TypeScript build and Vite production build completed
+    with 2,148 modules transformed.
+  - `git diff --check` was run before this report entry and found no whitespace
+    errors. It was rerun after writing the entry as part of final review.
+- Browser and live-system acceptance:
+  - Browser scenarios were **not verified**. The frontend package has no
+    browser/E2E test command or Playwright/Cypress dependency, and the earlier
+    interactive local-page smoke-test attempt did not complete navigation.
+    No unsupported-query, clarification, authorization, partial-result, or
+    successful-investigation scenario is claimed as browser-tested.
+  - No live model inference or deployed-service test was performed.
+- Remaining limitations and assessment:
+  - Locally runnable backend tests, deterministic evaluation, frontend tests,
+    and the production build pass. The full backend suite could not be
+    collected because optional dependencies are absent, browser/live-service
+    acceptance remains unverified, and the fixes have not been checked by a
+    new remote CI run.
+  - **Phase 5 status: Partially Complete.** Source-backed test mismatches were
+    corrected without changing runtime security or business behavior, and
+    available regression gates pass. Full acceptance closure requires CI
+    against the corrected revision and the unavailable browser/optional-
+    dependency checks. No dependencies were installed; no commit or push was
+    made.

@@ -327,7 +327,11 @@ def test_inference_requires_configured_adapter_directory(config):
 
 
 def test_qwen_provider_configures_optional_4bit_adapter_inference(monkeypatch):
+    import torch
+
     calls = {}
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
 
     class FakeTokenizer:
         eos_token = "</s>"

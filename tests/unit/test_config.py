@@ -114,7 +114,7 @@ def test_int_parsing_and_bounds():
 
 def test_get_config_caching(monkeypatch):
     # Ensure get_config returns a Config instance and caching works
-    monkeypatch.delenv("MODEL_PROVIDER", raising=False)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
     cfg1 = get_config()
     cfg2 = get_config()
     assert cfg1 is cfg2

@@ -7,6 +7,7 @@ import sys
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -16,7 +17,7 @@ from agent.execution_manager import ExecutionManager
 from agent.observer import Observer
 from agent.planner import Planner
 from agent.response_synthesizer import ResponseSynthesizer
-from api.main import app, get_agent
+from api.main import app
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.context.context_manager import ContextManager
 from core.contracts.identity import SecurityContext
@@ -369,10 +370,10 @@ def make_cases() -> list[EvaluationCase]:
             class FakeAgent:
                 def run(self, query, session_id=None, user_id=None):
                     return fake_response
-            app.dependency_overrides[get_agent] = lambda: FakeAgent()
             app.dependency_overrides[get_authenticated_principal] = _evaluation_principal
             try:
-                response = TestClient(app).post("/api/v1/agent/run", json=body)
+                with patch("api.main.get_agent", return_value=FakeAgent()):
+                    response = TestClient(app).post("/api/v1/agent/run", json=body)
                 assert response.status_code == 200
                 data = response.json()
                 assert data["request_id"] == "evaluation-request"

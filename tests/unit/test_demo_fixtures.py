@@ -26,7 +26,7 @@ def test_demo_fixture_registers_reference_resources_and_policy(monkeypatch):
         omitted_actor = agent.run("Investigate C1001")
 
         assert investigator.output == "customer_graph -> ALLOWED\nfraud_graph -> ALLOWED"
-        assert support_user.output == "customer_graph -> ALLOWED\nfraud_graph -> DENIED"
+        assert support_user.output == "customer_graph -> DENIED\nfraud_graph -> DENIED"
         assert omitted_actor.success is False
         assert omitted_actor.metadata["user_id"] == "support_user"
 

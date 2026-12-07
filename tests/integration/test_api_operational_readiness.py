@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from api.main import app, get_agent, get_orchestrator
+from api.main import app, get_orchestrator
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.contracts.identity import SecurityContext
 
@@ -46,9 +46,9 @@ class StubOrchestrator:
         )
 
 
-def test_agent_endpoint_serializes_and_redacts_response():
+def test_agent_endpoint_serializes_and_redacts_response(monkeypatch):
     app.dependency_overrides[get_authenticated_principal] = _test_principal
-    app.dependency_overrides[get_agent] = lambda: StubAgent()
+    monkeypatch.setattr("api.main.get_agent", lambda: StubAgent())
     try:
         response = TestClient(app).post(
             "/api/v1/agent/run",

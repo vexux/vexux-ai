@@ -101,6 +101,8 @@ def test_qwen3_configuration_and_diagnostics_are_distinct(monkeypatch, tmp_path)
 def test_qwen3_defaults_to_4b_with_small_limits_and_06b_fallback(
     monkeypatch, tmp_path
 ):
+    from pathlib import Path
+
     import core.config as config_module
 
     monkeypatch.setattr(config_module, "_ENV_FILE", tmp_path / ".env")
@@ -112,11 +114,15 @@ def test_qwen3_defaults_to_4b_with_small_limits_and_06b_fallback(
 
     config = load_config_from_env()
 
-    assert config.qwen3_model_path.endswith(
-        "Qwen--Qwen3-4B\\snapshots\\master"
+    assert Path(config.qwen3_model_path).parts[-3:] == (
+        "Qwen--Qwen3-4B",
+        "snapshots",
+        "master",
     )
-    assert config.qwen3_fallback_model_path.endswith(
-        "Qwen--Qwen3-0.6B\\snapshots\\master"
+    assert Path(config.qwen3_fallback_model_path).parts[-3:] == (
+        "Qwen--Qwen3-0.6B",
+        "snapshots",
+        "master",
     )
     assert config.qwen3_max_input_tokens == 1024
     assert config.qwen3_max_new_tokens == 128
@@ -164,6 +170,7 @@ def test_llama_cpp_configuration_and_diagnostics_hide_model_directory(
 def test_llama_cpp_default_model_path_and_provider_selection(
     monkeypatch, tmp_path
 ):
+    from pathlib import Path
     import core.config as config_module
     from core.composition import create_agent
     from models.providers.llama_cpp import LlamaCppProvider
@@ -173,8 +180,10 @@ def test_llama_cpp_default_model_path_and_provider_selection(
     monkeypatch.delenv("LLAMA_CPP_MODEL_PATH", raising=False)
 
     config = load_config_from_env()
-    assert config.llama_cpp_model_path.endswith(
-        "models\\gguf\\Qwen3-1.7B-Q4_K_M.gguf"
+    assert Path(config.llama_cpp_model_path).parts[-3:] == (
+        "models",
+        "gguf",
+        "Qwen3-1.7B-Q4_K_M.gguf",
     )
 
     custom_model_path = tmp_path / "custom.gguf"

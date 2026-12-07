@@ -428,7 +428,7 @@ def test_investigation_correlates_seeded_suspicious_signals_and_evidence():
     ]["classification"] == "deterministic_signal"
 
 
-def test_authorization_denies_fraud_graph_before_fraud_execution():
+def test_authorization_denies_customer_graph_before_fraud_execution():
     service, fraud_graph = make_service()
     original = fraud_graph.get_neighbors
     calls = []
@@ -439,7 +439,7 @@ def test_authorization_denies_fraud_graph_before_fraud_execution():
 
     fraud_graph.get_neighbors = tracked
 
-    with pytest.raises(PermissionError, match="fraud_graph"):
+    with pytest.raises(PermissionError, match="customer_graph"):
         service.investigate("C1001", actor="support_user")
 
     assert calls == []
@@ -466,7 +466,7 @@ def test_omitted_actor_uses_least_privileged_identity():
         original(*args, **kwargs),
     )[1]
 
-    with pytest.raises(PermissionError, match="fraud_graph"):
+    with pytest.raises(PermissionError, match="customer_graph"):
         service.investigate("C1001")
 
     assert DEFAULT_ACTOR == "support_user"

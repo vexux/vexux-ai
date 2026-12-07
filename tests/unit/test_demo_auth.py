@@ -314,16 +314,25 @@ def test_demo_mode_is_rejected_for_unrecognized_environment(demo_environment, mo
 def test_session_expiration_invalidates_cookie(demo_environment, monkeypatch):
     client = _client()
     assert _login(client, "admin", PASSWORDS["admin"]).status_code == 200
+    session_token = client.cookies.get("vexux_demo_session")
+    assert session_token
     original_time = __import__("api.authentication", fromlist=["time"]).time.time
     monkeypatch.setattr(
         "api.authentication.time.time",
         lambda: original_time() + 10_000,
     )
 
-    response = client.get("/api/v1/auth/session")
+    response = client.get(
+        "/api/v1/auth/session",
+        headers={"Cookie": f"vexux_demo_session={session_token}"},
+    )
 
     assert response.status_code == 401
-    assert client.cookies.get("vexux_demo_session") is None
+    expired_cookies = response.headers.get_list("set-cookie")
+    assert any(
+        cookie.startswith("vexux_demo_session=") and "Max-Age=0" in cookie
+        for cookie in expired_cookies
+    )
 
 
 def test_unknown_session_cookie_is_rejected_and_cleared(demo_environment):

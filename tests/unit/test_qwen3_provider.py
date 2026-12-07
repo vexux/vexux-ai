@@ -429,8 +429,10 @@ def test_qwen3_validates_all_indexed_model_shards_before_runtime_load(
 
 
 def test_qwen3_expands_environment_variables_in_model_path(monkeypatch):
+    from pathlib import Path
+
     monkeypatch.setenv("VEXUX_QWEN3_CACHE", "C:/local/qwen3")
 
-    provider = Qwen3Provider("%VEXUX_QWEN3_CACHE%")
+    provider = Qwen3Provider("$VEXUX_QWEN3_CACHE")
 
-    assert str(provider.model_path) == "C:\\local\\qwen3"
+    assert provider.model_path == Path("C:/local/qwen3")
