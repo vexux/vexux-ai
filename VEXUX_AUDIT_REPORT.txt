@@ -4265,28 +4265,32 @@ Validation actually executed
   & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_api.py -k 'response_generation_failure_is_structured_and_hides_provider_metadata or provider_initialization_failure_uses_safe_provider_category or synthesis_failure_preserves_deterministic_investigation_report or admin_unsupported_query_lists_supported_capabilities or support_unsupported_query_receives_role_specific_guidance'
   ```
 
-- Broader backend regression command (result: **183 passed, 1 failed**):
+- Broader backend regression command before cleanup (result: **183 passed,
+  1 failed**):
 
   ```powershell
   & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_structured_planning.py tests/unit/test_fraud_rag.py tests/unit/test_fraud_workflow.py tests/unit/test_fraud_query_classifier.py tests/unit/test_policy.py tests/unit/test_phase5_security.py tests/unit/test_qwen3_provider.py tests/unit/test_llama_cpp_provider.py
   ```
 
-  The remaining failure is
-  `test_phase5_security.py::test_denied_resource_is_audited_before_adapter_execution`.
-  Its first assertion expects `support_user` to read `customer_graph`, while
-  the unchanged fraud policy correctly denies Support access. This conflicts
-  with the required Support restrictions and was not changed.
+  The failure was the test mismatch in
+  `test_phase5_security.py::test_denied_resource_is_audited_before_adapter_execution`:
+  it incorrectly expected `support_user` to read `customer_graph`. The cleanup
+  below corrects the test to expect denial and verify the audit event.
 - An earlier broad backend/API command collected 109 tests and had **8
-  failures** in existing `/api/v1/agent/run` tests that expect a `get_agent`
-  test override to drive that legacy route; the route instead executed the
-  real agent. The failures concern the unchanged legacy endpoint, not
-  `/api/v1/fraud/investigate`. The exact command was:
+  failures** in existing `/api/v1/agent/run` tests. Inspection confirmed the
+  test helper installed `app.dependency_overrides[get_agent]`, but
+  `run_agent` obtains the instance by calling `get_agent()` directly; it does
+  not declare that factory as a FastAPI dependency. The test overrides
+  therefore did not intercept the route, and several tests ran the real agent.
+  This was a stale test seam, not an endpoint behavior regression. The tests
+  now monkeypatch `api.main.get_agent` directly; route behavior is unchanged.
+  The exact pre-cleanup command was:
 
   ```powershell
   & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_structured_planning.py tests/unit/test_api.py tests/unit/test_fraud_rag.py
   ```
 
-  The focused Phase 3 fraud API tests above pass.
+  The cleanup verification below reruns the entire API test file successfully.
 - Frontend tests (result: **6 passed**):
 
   ```powershell
@@ -4318,3 +4322,34 @@ Not executed, limitations, and deferred work
   equivalent metadata; no speculative heuristic was added.
 - The pre-existing modification to `frontend/tsconfig.app.tsbuildinfo` was
   preserved. No dependencies were installed and no commit or push was made.
+
+Phase 3 cleanup: security and legacy API regression tests
+---------------------------------------------------------
+- Updated `test_denied_resource_is_audited_before_adapter_execution` to assert
+  Support's `customer_graph` request fails with `authorization_denied`, verify
+  the audit event carries the request and resource identifiers, and verify
+  the graph adapter call count remains zero. `FraudPolicy` and all Support
+  permissions were left unchanged.
+- Updated the legacy API test helper to monkeypatch the directly called
+  `api.main.get_agent` factory instead of installing an ineffective FastAPI
+  dependency override. The route implementation was not changed. The
+  unhandled-exception test uses the same direct factory seam.
+- Focused security and complete API suites:
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_phase5_security.py tests/unit/test_api.py
+  ```
+
+  Result: **56 passed** (9 security tests and 47 API tests); existing UTC
+  `datetime.utcnow()` deprecation warnings were emitted.
+- Combined Phase 3 backend regression suite:
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_structured_planning.py tests/unit/test_fraud_rag.py tests/unit/test_fraud_workflow.py tests/unit/test_fraud_query_classifier.py tests/unit/test_policy.py tests/unit/test_phase5_security.py tests/unit/test_qwen3_provider.py tests/unit/test_llama_cpp_provider.py tests/unit/test_api.py
+  ```
+
+  Result: **231 passed**, including both Qwen3 and llama.cpp provider suites.
+  Pytest reported 837 existing UTC `datetime.utcnow()` deprecation warnings.
+- Remaining limitations are unchanged: no live inference, browser run, or
+  deployed backend test was performed; no dependency installation, commit, or
+  push was made.

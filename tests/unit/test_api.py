@@ -4,7 +4,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import app, get_agent, get_real_agent
+from api.main import app, get_real_agent
 import api.main as api_main
 from api.security import (
     AuthenticatedPrincipal,
@@ -30,9 +30,9 @@ class FakeAgent:
         return self.response
 
 
-def client_for(response):
+def client_for(response, monkeypatch):
     fake = FakeAgent(response=response, calls=[])
-    app.dependency_overrides[get_agent] = lambda: fake
+    monkeypatch.setattr(api_main, "get_agent", lambda: fake)
     return TestClient(app), fake
 
 
@@ -73,13 +73,13 @@ def teardown_function():
     app.dependency_overrides.clear()
 
 
-def test_successful_request_response_structure():
+def test_successful_request_response_structure(monkeypatch):
     client, fake = client_for(AgentResponse(
         success=True,
         output="hello",
         trace=[],
         metadata={"request_id": "request-1", "session_id": None},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -103,12 +103,12 @@ def test_successful_request_response_structure():
     }]
 
 
-def test_retrieval_request():
+def test_retrieval_request(monkeypatch):
     client, fake = client_for(AgentResponse(
         success=True,
         output={"query": "EC2", "results": [], "context_found": True},
         metadata={"request_id": "request-rag", "session_id": "session-a"},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -120,12 +120,12 @@ def test_retrieval_request():
     assert fake.calls[0]["session_id"].endswith(":session-a")
 
 
-def test_tool_request():
+def test_tool_request(monkeypatch):
     client, _ = client_for(AgentResponse(
         success=True,
         output=168,
         metadata={"request_id": "request-tool"},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -136,7 +136,7 @@ def test_tool_request():
     assert response.json()["output"] == 168
 
 
-def test_multi_task_request_exposes_trace():
+def test_multi_task_request_exposes_trace(monkeypatch):
     trace = [
         Observation(
             success=True,
@@ -156,7 +156,7 @@ def test_multi_task_request_exposes_trace():
         output="EC2 context and 168",
         trace=trace,
         metadata={"request_id": "request-multi"},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -170,8 +170,8 @@ def test_multi_task_request_exposes_trace():
     ]
 
 
-def test_invalid_request_is_controlled():
-    client, fake = client_for(AgentResponse(success=True))
+def test_invalid_request_is_controlled(monkeypatch):
+    client, fake = client_for(AgentResponse(success=True), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -182,13 +182,13 @@ def test_invalid_request_is_controlled():
     assert fake.calls == []
 
 
-def test_execution_failure_is_exposed_without_stack_trace():
+def test_execution_failure_is_exposed_without_stack_trace(monkeypatch):
     client, _ = client_for(AgentResponse(
         success=False,
         error="Agent could not complete the request.",
         trace=[],
         metadata={"request_id": "request-failure"},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -442,7 +442,7 @@ def test_synthesis_failure_preserves_deterministic_investigation_report(monkeypa
     assert "private model endpoint" not in response.text
 
 
-def test_session_and_user_id_propagation():
+def test_session_and_user_id_propagation(monkeypatch):
     client, fake = client_for(AgentResponse(
         success=True,
         output="ok",
@@ -451,7 +451,7 @@ def test_session_and_user_id_propagation():
             "session_id": "session-a",
             "user_id": "user-a",
         },
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -470,7 +470,7 @@ def test_session_and_user_id_propagation():
     assert fake.calls[0]["user_id"] == "investigator"
 
 
-def test_request_body_cannot_select_authenticated_actor():
+def test_request_body_cannot_select_authenticated_actor(monkeypatch):
     app.dependency_overrides[get_authenticated_principal] = lambda: _test_principal(
         "investigator"
     )
@@ -478,7 +478,7 @@ def test_request_body_cannot_select_authenticated_actor():
         success=True,
         output="ok",
         metadata={"request_id": "request-actor"},
-    ))
+    ), monkeypatch)
 
     response = client.post(
         "/api/v1/agent/run",
@@ -493,12 +493,12 @@ def test_request_body_cannot_select_authenticated_actor():
     assert response.json()["user_id"] == "investigator"
 
 
-def test_unhandled_agent_exception_is_generic_500():
+def test_unhandled_agent_exception_is_generic_500(monkeypatch):
     class ExplodingAgent:
         def run(self, *args, **kwargs):
             raise RuntimeError("secret internal detail")
 
-    app.dependency_overrides[get_agent] = lambda: ExplodingAgent()
+    monkeypatch.setattr(api_main, "get_agent", lambda: ExplodingAgent())
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.post(

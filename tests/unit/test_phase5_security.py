@@ -122,29 +122,14 @@ def test_denied_resource_is_audited_before_adapter_execution():
         ),
         AgentContext(request_id="request-1", user_id="support_user"),
     )
-    assert result.success is True
-    assert graph.calls == 1
-
-    fraud = RecordingGraph()
-    fraud.name = "fraud_graph"
-    fraud.add_node("C1001", properties={})
-    registry.register(fraud)
-    result = manager.execute(
-        Task(
-            "fraud-denied",
-            "read fraud graph",
-            {"query": "read", "source": "fraud_graph",
-             "operation": "get_node", "params": {"node_id": "C1001"}},
-            {"capability": "retrieval"},
-        ),
-        AgentContext(request_id="request-2", user_id="support_user"),
-    )
     assert result.success is False
-    assert fraud.calls == 0
+    assert result.metadata["authorization_denied"] is True
+    assert graph.calls == 0
     events = get_events()
     assert any(
         event.event_type == "authorization_denied"
-        and event.resource_name == "fraud_graph"
+        and event.resource_name == "customer_graph"
+        and event.request_id == "request-1"
         for event in events
     )
 
