@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import app, get_agent, get_real_agent
+import api.main as api_main
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.contracts.identity import SecurityContext
 from core.contracts.observation import Observation
@@ -194,6 +195,38 @@ def test_execution_failure_is_exposed_without_stack_trace():
     assert response.json()["success"] is False
     assert response.json()["error"] == "Agent could not complete the request."
     assert "Traceback" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("query", "failure_category"),
+    [
+        (
+            "How can a person develop a scalable product in Python?",
+            "unsupported_query",
+        ),
+        ("Investigate this customer", "clarification_required"),
+        ("Analyze fraud", "clarification_required"),
+    ],
+)
+def test_query_classifier_prevents_model_routing_for_unsupported_or_ambiguous(
+    monkeypatch,
+    query,
+    failure_category,
+):
+    def unexpected_agent_initialization():
+        raise AssertionError("Classifier preflight must not initialize the agent.")
+
+    monkeypatch.setattr(api_main, "get_real_agent", unexpected_agent_initialization)
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/v1/fraud/investigate",
+        json={"query": query},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["success"] is False
+    assert response.json()["metadata"]["failure_category"] == failure_category
 
 
 def test_session_and_user_id_propagation():

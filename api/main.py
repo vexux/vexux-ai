@@ -60,6 +60,12 @@ from apps.fraud.identifiers import (
 )
 from core.context.follow_up import interpret_follow_up
 from apps.fraud.policy import is_support_customer_data_request
+from apps.fraud.query_classifier import (
+    ConversationContext,
+    QueryAction,
+    QueryCategory,
+    classify_query,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -984,13 +990,33 @@ def investigate_fraud(
     principal.require_customer_access(customer_ids)
     session_key = (execution_session_id or session_id, actor)
     previous_turn = _session_customer_ids.get(session_key)
+    conversation_context = (
+        ConversationContext(customer_id=previous_turn[0], reliable=True)
+        if not customer_ids and previous_turn is not None
+        else None
+    )
+    classification = classify_query(
+        payload.query,
+        actor,
+        context=conversation_context,
+    )
     is_explicit_follow_up = bool(
         not customer_ids
         and previous_turn is not None
-        and interpret_follow_up(
-            payload.query,
-            [{"query": previous_turn[1], "response": ""}],
-        ) is not None
+        and (
+            interpret_follow_up(
+                payload.query,
+                [{"query": previous_turn[1], "response": ""}],
+            ) is not None
+            or (
+                classification.customer_id == previous_turn[0]
+                and classification.category
+                in {
+                    QueryCategory.CUSTOMER_EVIDENCE,
+                    QueryCategory.CUSTOMER_INVESTIGATION,
+                }
+            )
+        )
     )
     if is_explicit_follow_up and previous_turn is not None:
         principal.require_customer_access([previous_turn[0]])
@@ -1034,6 +1060,55 @@ def investigate_fraud(
                 "authoritative": True,
             },
         )
+
+    if (
+        classification.category
+        in {
+            QueryCategory.UNSUPPORTED_QUERY,
+            QueryCategory.CLARIFICATION_REQUIRED,
+        }
+        or classification.action is QueryAction.CLARIFY
+    ):
+        failure_category = (
+            "unsupported_query"
+            if classification.action is QueryAction.REJECT
+            or classification.category is QueryCategory.UNSUPPORTED_QUERY
+            else "clarification_required"
+        )
+        message = (
+            "This interface supports fraud investigation and fraud-policy questions."
+            if failure_category == "unsupported_query"
+            else "A customer ID is required for this investigation request."
+            if classification.intent == "customer_investigation"
+            else "Please clarify the fraud-related request or provide a supported customer ID."
+        )
+        emit_audit(make_event(
+            "request_completed",
+            request_id=request_id,
+            session_id=session_id,
+            status="failed",
+            metadata={
+                "endpoint": "fraud_investigate",
+                "failure_category": failure_category,
+                "query_category": classification.category.value,
+                "query_intent": classification.intent,
+            },
+        ))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            trace=_serialize_trace(request_id),
+            metadata={
+                "failure_category": failure_category,
+                "query_category": classification.category.value,
+                "intent": classification.intent,
+                "authoritative": True,
+            },
+        )
+
     emit_audit(make_event(
         "request_started",
         request_id=request_id,
@@ -1112,7 +1187,13 @@ def investigate_fraud(
     # only when the new query is recognized as an explicit follow-up.
     if (
         is_explicit_follow_up
-        and planned_kind == "clarification_required"
+        and previous_turn is not None
+        and classification.category
+        in {
+            QueryCategory.CUSTOMER_EVIDENCE,
+            QueryCategory.CUSTOMER_INVESTIGATION,
+        }
+        and (workflow_task is None or planned_kind == "clarification_required")
     ):
         customer_ids = [previous_turn[0]]
         customer_id = previous_turn[0]

@@ -3996,3 +3996,87 @@ Browser verification and limitation
   this is due to the running backend process or its active data source was not
   established; reload/restart the local backend and repeat the C1001 check
   before claiming end-to-end merchant-name verification.
+
+Vexux AI: Phase 1 - Deterministic Query Classification
+======================================================
+Date: 2026-12-07
+
+Implementation summary
+----------------------
+- Added `apps/fraud/query_classifier.py`, a pure deterministic classifier with
+  strongly typed categories, role, action, and structured result. It uses
+  normalized text, intent phrase patterns, domain terms, supported and
+  unsupported identifier formats, and optional explicitly reliable conversation
+  context. It makes no model, database, or external API calls.
+- Added `docs/QUERY_CLASSIFICATION.md` describing categories, precedence,
+  context reliability, and the classifier's non-authoritative security role.
+- Integrated a classification preflight into
+  `/api/v1/fraud/investigate`. Unsupported and clarification-needed requests
+  return before real-agent initialization; supported requests continue into the
+  existing workflow planner, policy retrieval, and authorization code paths.
+- Added classifier unit tests and API tests proving unsupported, ambiguous,
+  and underspecified analysis queries do not initialize agent execution.
+
+Classification precedence and examples
+---------------------------------------
+1. Explicit customer-record requests precede policy language.
+2. Explicit fraud-policy questions precede generic investigation terminology.
+3. Customer investigation requires a valid customer ID, or an identifier
+   supplied by a reliable recognized follow-up context.
+4. Fraud analysis is classified separately; an analysis request without a
+   customer or reliable scope receives a clarification action.
+5. Ambiguous fraud-domain questions require clarification; unrelated or
+   programming-oriented requests are unsupported.
+6. Support is classified as unsupported for customer investigation, customer
+   evidence, and fraud analysis. Only policy/procedure intents are in Support's
+   classifier scope. This result grants no permissions.
+
+Examples verified by tests:
+- Admin: `Investigate customer C1001` ->
+  `CUSTOMER_INVESTIGATION`, `run_investigation`, customer `C1001`.
+- Admin: `Show transactions for C1001` -> `CUSTOMER_EVIDENCE`,
+  `retrieve_customer_evidence`, customer `C1001`.
+- Admin: `Analyze suspicious transaction patterns` -> `FRAUD_ANALYSIS` with a
+  clarification action because no customer or analysis scope was supplied.
+- Support: `How should an open high-severity alert be handled?` ->
+  `FRAUD_POLICY`, `retrieve_policy`.
+- Support: `Show transactions for C1001` ->
+  `UNSUPPORTED_QUERY`, `reject`, reason `role_scope_customer_data_denied`.
+- Either role: unrelated Python product-development request ->
+  `UNSUPPORTED_QUERY`.
+
+Validation
+----------
+- `tests/unit/test_fraud_query_classifier.py`: **37 passed**.
+- Focused API preflight and missing-customer compatibility tests:
+  **4 passed, 36 deselected**.
+- Selected API classifier-routing, follow-up, and existing workflow integration
+  tests: **48 passed, 29 deselected**.
+- `tests/unit/test_fraud_workflow.py`,
+  `tests/unit/test_fraud_rag.py`, and `tests/unit/test_policy.py`:
+  **60 passed**, with **371 existing UTC deprecation warnings**.
+- Python compile checks: **passed**. `git diff --check`: **passed**.
+- Pylance: no diagnostics in the new classifier and classifier tests.
+  `api/main.py` reports existing deprecation and unused-symbol warnings; no new
+  classifier-related diagnostic was reported.
+- A broader API run before preserving the legacy missing-customer wording
+  reported **63 passed, 9 failed**. The missing-customer response compatibility
+  issue was corrected and its focused regression passed. The other eight
+  failures were in unchanged `/api/v1/agent/run` expectations (fake-agent
+  request/response behavior); the full API file was not rerun after the fix,
+  so they are not represented as a fresh final full-suite result. No LLM,
+  Neo4j, MySQL, or external service was needed for classifier tests.
+
+Authorization and deferred work
+-------------------------------
+- Existing authentication, role definitions, customer scopes, Support policy
+  checks, investigator route dependency, and protected workflow/resource
+  authorization were not changed. The classifier is a preflight only; the
+  existing trusted-principal and authorization checks remain authoritative.
+- Supported intents continue to the existing planner and RAG routing. The
+  classifier does not yet replace or unify the existing planner's query-kind
+  rules, and its proposed action is not used to dispatch new capabilities.
+- The legacy `/api/v1/agent/run` endpoint was not given the same unsupported
+  query preflight in this phase; integration there is deferred to Phase 2.
+- No frontend error rendering, new permission system, dependencies, or
+  persistence changes were introduced. No commit or push was made.
