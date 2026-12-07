@@ -50,8 +50,8 @@ from apps.fraud.query_classifier import (
         ),
         (
             "Why is C1001 high risk?",
-            QueryCategory.FRAUD_ANALYSIS,
-            QueryAction.ANALYZE_FRAUD,
+            QueryCategory.CUSTOMER_EVIDENCE,
+            QueryAction.RETRIEVE_RISK_ASSESSMENT,
             "C1001",
         ),
         (
@@ -112,7 +112,7 @@ def test_support_policy_and_procedure_queries_are_allowed(query):
     [
         ("Show transactions for C1001", "customer_evidence"),
         ("Investigate customer C1001", "customer_investigation"),
-        ("Analyze suspicious transaction patterns for C1001", "fraud_analysis"),
+        ("Analyze suspicious transaction patterns for C1001", "customer_evidence"),
     ],
 )
 def test_support_classification_never_grants_customer_or_analysis_access(query, intent):
@@ -147,6 +147,52 @@ def test_edge_cases_are_deterministic_and_conservatively_routed(query, category)
 
     assert first.category is category
     assert second == first
+
+
+@pytest.mark.parametrize(
+    ("query", "intent", "action"),
+    [
+        ("What's C1001's risk?", "risk_assessment", QueryAction.RETRIEVE_RISK_ASSESSMENT),
+        ("How risky is customer C1001?", "risk_assessment", QueryAction.RETRIEVE_RISK_ASSESSMENT),
+        ("Show me C1001's latest transactions.", "transaction_history", QueryAction.RETRIEVE_CUSTOMER_EVIDENCE),
+        ("Any suspicious transactions for C1001?", "transaction_analysis", QueryAction.RETRIEVE_CUSTOMER_EVIDENCE),
+        ("Which devices are linked to C1001?", "connected_devices", QueryAction.RETRIEVE_CUSTOMER_EVIDENCE),
+        ("Check the accounts connected to C1001.", "connected_accounts", QueryAction.RETRIEVE_CUSTOMER_EVIDENCE),
+        ("Show alerts for customer C1001.", "alert_lookup", QueryAction.RETRIEVE_CUSTOMER_EVIDENCE),
+        ("Tell me about C1001.", "customer_overview", QueryAction.CLARIFY),
+        ("Give me a full investigation of C1001.", "comprehensive_investigation", QueryAction.RUN_INVESTIGATION),
+    ],
+)
+def test_targeted_natural_language_classification(query, intent, action):
+    result = classify_query(query, "investigator")
+
+    assert result.intent == intent
+    assert result.action is action
+    assert result.customer_id == "C1001"
+
+
+def test_follow_up_uses_reliable_customer_context():
+    result = classify_query(
+        "Which transactions contributed to that?",
+        "investigator",
+        context=ConversationContext(customer_id="C1001", reliable=True),
+    )
+
+    assert result.customer_id == "C1001"
+    assert result.intent in {"transaction_history", "transaction_analysis", "customer_evidence"}
+
+
+def test_support_is_denied_all_targeted_customer_intents():
+    for query in (
+        "What's C1001's risk?",
+        "Show transactions for C1001",
+        "Which devices are linked to C1001?",
+        "Show alerts for customer C1001.",
+        "Investigate C1001 comprehensively.",
+    ):
+        result = classify_query(query, "support")
+        assert result.category is QueryCategory.UNSUPPORTED_QUERY
+        assert result.action is QueryAction.REJECT
 
 
 def test_evidence_request_takes_precedence_over_policy_mention():

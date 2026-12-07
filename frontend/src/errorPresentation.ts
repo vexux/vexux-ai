@@ -194,6 +194,13 @@ export function canRenderInvestigation(response: FraudResponse | undefined): boo
     ) === true
 }
 
+export function shouldRenderRagSection(response: FraudResponse | undefined): boolean {
+  const status = response?.rag_retrieval?.status
+  return typeof status === 'string'
+    && status !== 'not_requested'
+    && status !== 'not_checked'
+}
+
 export function canRenderRagReferences(response: FraudResponse | undefined): boolean {
   return response?.metadata.rag_references_safe === true
 }

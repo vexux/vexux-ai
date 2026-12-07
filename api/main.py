@@ -53,7 +53,7 @@ from core.contracts.workflow import WorkflowExecutionError
 from apps.fraud.real import close_real_agent, create_real_agent
 from apps.fraud.data.paths import fraud_database_path
 from apps.fraud.data.sqlite_store import SQLiteFraudRepository
-from apps.fraud.domain import FraudAggregateInvestigationResult
+from apps.fraud.domain import FraudAggregateInvestigationResult, InvestigationResult
 from apps.fraud.identifiers import (
     extract_customer_ids as find_customer_ids,
     extract_unsupported_identifiers,
@@ -1604,6 +1604,7 @@ def investigate_fraud(
             "accounts",
             "connections",
             "device_count",
+            "risk_assessment",
             "timeline",
             "alert_transactions",
             "correlated_analysis",
@@ -1641,6 +1642,11 @@ def investigate_fraud(
             if structured_result is not None
             else None
         )
+        investigation_results = [
+            getattr(observation, "output", None)
+            for observation in observations
+            if isinstance(getattr(observation, "output", None), InvestigationResult)
+        ]
         response_success = response.success
         response_error = response.error
         request_partial = (
@@ -1655,6 +1661,7 @@ def investigate_fraud(
                 "accounts",
                 "connections",
                 "device_count",
+                "risk_assessment",
                 "timeline",
                 "alert_transactions",
                 "correlated_analysis",
@@ -1662,6 +1669,7 @@ def investigate_fraud(
             }
             and response.success
             and structured_result is None
+            and not investigation_results
         ):
             logger.error(
                 "api.fraud.workflow_result_missing",
@@ -1671,11 +1679,7 @@ def investigate_fraud(
             response_error = (
                 "The fraud workflow completed without a structured result."
             )
-        reports = [
-            getattr(observation, "output", None)
-            for observation in observations
-            if type(getattr(observation, "output", None)).__name__ == "InvestigationResult"
-        ]
+        reports = investigation_results
         investigation_payload = (
             _build_investigation_payload(
                 reports[0],
@@ -1683,7 +1687,7 @@ def investigate_fraud(
                 rag_references,
                 _serialize_agent_observations(observations),
             )
-            if reports
+            if reports and planned_kind != "risk_assessment"
             else None
         )
         if (
@@ -1705,6 +1709,7 @@ def investigate_fraud(
                 "accounts",
                 "connections",
                 "device_count",
+                "risk_assessment",
                 "timeline",
                 "alert_transactions",
                 "correlated_analysis",

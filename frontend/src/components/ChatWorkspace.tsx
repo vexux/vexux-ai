@@ -9,6 +9,7 @@ import {
   canRenderInvestigation,
   getResponsePresentation,
   getResponseMessage,
+  shouldRenderRagSection,
 } from '../errorPresentation'
 import InvestigationReport from './InvestigationReport'
 
@@ -157,7 +158,7 @@ export default function ChatWorkspace() {
                       />
                     )}
                     {message.response?.success && typeof message.response.output === 'string' && <div className="mt-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.response.output}</div>}
-                    {message.response?.rag_retrieval && canRenderInvestigation(message.response) && (
+                    {message.response?.rag_retrieval && shouldRenderRagSection(message.response) && canRenderInvestigation(message.response) && (
                       <section className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-xs font-bold uppercase text-slate-500">{message.response.success ? 'Knowledge Retrieved · RAG Evidence' : 'Retrieved References · No Answer Generated'}</h3>

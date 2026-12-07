@@ -4668,3 +4668,101 @@ Phase 5 Correction and Stabilization: Root Cause Analysis, API Contract Alignmen
     presentation, Support scope wording, Support policy false denial, and
     observability metadata gaps identified in this task have source-backed fixes
     and runnable test/browser evidence.
+
+
+Vexux AI: Targeted Investigation & Conversational Intelligence Enhancement
+----------------------------------------------------------------------------
+- Starting state and scope:
+  - Work resumed on branch `prod` at `9f568c6` (`Phase 5 correction implementation`).
+    The existing nine-file change set was reviewed before continuing; it was
+    preserved and extended, not discarded or recreated.
+  - No dependencies were installed, models were not downloaded, and no commit
+    or push was made.
+- Verified existing capabilities:
+  - `FraudInvestigationWorkflow` already supports transaction, alert, account,
+    graph-connection/device, timeline, alert/transaction join, correlated
+    analysis, comparison, and full investigation operations.
+  - Customer risk is calculated deterministically by
+    `FraudInvestigationService.build_result`; the scoring rules were not changed.
+  - Session customer context is process-memory-only and keyed by execution
+    session plus actor. Follow-up handling continues to require an explicit
+    follow-up interpretation and rechecks customer access.
+- Implementation:
+  - `apps/fraud/query_classifier.py`: added deterministic intents for risk,
+    transaction history/analysis, connected devices/accounts, alerts,
+    comprehensive investigation, and customer overview. Ambiguous customer
+    overview requests ask for clarification; Support customer-data intents
+    remain rejected.
+  - `apps/fraud/workflow.py`: maps targeted requests onto existing workflow
+    operations. Explicit comprehensive requests still use the investigation
+    workflow; targeted risk requests use the deterministic assessment path.
+  - `apps/fraud/investigation.py`: added `get_risk_assessment()`, which collects
+    the evidence used by the existing deterministic `build_result()` method
+    without invoking the full report workflow.
+  - `api/main.py`: accepts a targeted `InvestigationResult` as a valid workflow
+    result, avoids returning the full investigation report for a targeted-risk
+    response, and uses `isinstance` for investigation result detection.
+  - `frontend/src/errorPresentation.ts` and
+    `frontend/src/components/ChatWorkspace.tsx`: hide the RAG evidence section
+    when retrieval is `not_requested` or `not_checked`; reference rendering
+    remains gated by `rag_references_safe === true`.
+  - Tests were added/updated in `tests/unit/test_api.py`,
+    `tests/unit/test_fraud_query_classifier.py`,
+    `tests/unit/test_fraud_workflow.py`, and
+    `frontend/tests/errorPresentation.test.mjs`. Coverage includes targeted
+    classifications, safe follow-up context, Support denial, existing-capability
+    routing, deterministic risk processing, explicit comprehensive routing,
+    and RAG section visibility.
+- Evidence integrity and authorization:
+  - No fraud scoring rules, provider selection, authorization policy, roles,
+    customer scopes, or Support permissions were changed.
+  - Customer-overview requests remain clarification-based; no unsupported
+    overview capability was added.
+  - Browser results are not used to claim live inference or successful
+    production-data behavior.
+- Tests and validation actually executed:
+  - Focused backend before the final test additions:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest -q tests/unit/test_fraud_query_classifier.py tests/unit/test_fraud_workflow.py tests/unit/test_api.py tests/unit/test_policy.py`
+    → **137 passed**.
+  - Full locally available backend attempt:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py -k 'not test_dotenv_mistral_configuration_selects_mistral_provider' -q`
+    → **681 passed, 3 failed, 1 skipped, 1 deselected**. All three failures
+    were live Neo4j tests; each failed because the configured local service at
+    `127.0.0.1:7687` refused the connection.
+  - Full backend suite with only the unavailable live Neo4j cases deselected:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py -k 'not test_dotenv_mistral_configuration_selects_mistral_provider' --deselect='tests/live/test_fraud_databases.py::test_neo4j_canonical_customer_and_shared_device_traversal' --deselect='tests/live/test_fraud_databases.py::test_live_investigation_keeps_c1002_medium_and_c1001_high' --deselect='tests/live/test_fraud_databases.py::test_live_investigation_rejects_missing_customer_and_unauthorized_actor' -q`
+    → **687 passed, 1 skipped, 4 deselected**, 1,406 warnings. The four
+    deselections include the three unavailable Neo4j cases and the existing
+    Mistral configuration test excluded by `-k`.
+  - Frontend:
+    `node --experimental-strip-types --test tests/*.test.mjs tests/*.test.cjs`
+    → **46 passed, 0 failed**.
+  - Production build: `npm run build` → **passed**; TypeScript and Vite built
+    successfully, 2,148 modules transformed.
+  - Deterministic evaluation:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m evaluation`
+    → **44/44 passed**.
+  - Pylance syntax checks found no syntax errors in the changed Python source
+    and test files. `api/main.py` diagnostics were pre-existing deprecation and
+    unused-symbol warnings; no new error diagnostics were reported.
+- Browser verification and limitations:
+  - The local UI loaded and demo Admin sign-in succeeded.
+  - A fresh targeted-risk request did not reach the workflow: the UI displayed
+    the safe service-configuration failure with a request ID. The backend log
+    confirmed that local Neo4j at `bolt://127.0.0.1:7687` was unavailable.
+    Therefore no successful browser verification of targeted routing,
+    comprehensive investigation, Support behavior, or live evidence retrieval
+    is claimed.
+  - Optional Mistral and training-pipeline test modules were excluded from the
+    runnable backend suite; no packages were installed. Live Neo4j integration
+    tests and browser acceptance remain to be rerun when Neo4j is available.
+- Worktree status:
+  - Changes remain uncommitted on `prod`; no push was made.
+  - Application and test changes comprise ten modified files: `api/main.py`,
+    `apps/fraud/investigation.py`, `apps/fraud/query_classifier.py`,
+    `apps/fraud/workflow.py`, `frontend/src/components/ChatWorkspace.tsx`,
+    `frontend/src/errorPresentation.ts`,
+    `frontend/tests/errorPresentation.test.mjs`, `tests/unit/test_api.py`,
+    `tests/unit/test_fraud_query_classifier.py`, and
+    `tests/unit/test_fraud_workflow.py`. `VEXUX_AUDIT_REPORT.txt` is also
+    modified.

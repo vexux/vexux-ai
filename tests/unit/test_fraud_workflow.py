@@ -529,6 +529,49 @@ def test_shared_device_policy_question_plans_graph_and_rag_retrieval():
     assert "C1001" not in planned.tasks[1].input["query"]
 
 
+def test_risk_assessment_is_targeted_and_deterministic():
+    workflow, _ = make_workflow()
+
+    task = workflow.plan_query("What is C1001's risk level?")
+    assert task is not None
+    assert task.input["query_kind"] == "risk_assessment"
+
+    result = workflow.execute(
+        task.input,
+        AgentContext(request_id="risk-targeted", user_id="investigator"),
+    )
+
+    assert getattr(result, "risk_assessment", None) == "high"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_kind"),
+    [
+        ("Show me C1001's latest transactions.", "transactions"),
+        ("Which devices are linked to C1001?", "device_count"),
+        ("Check the accounts connected to C1001.", "accounts"),
+        ("Show alerts for customer C1001.", "alerts"),
+        ("Any suspicious transactions for C1001?", "correlated_analysis"),
+    ],
+)
+def test_targeted_customer_queries_select_existing_capabilities(query, expected_kind):
+    workflow, _ = make_workflow()
+
+    task = workflow.plan_query(query)
+
+    assert task is not None
+    assert task.input["query_kind"] == expected_kind
+
+
+def test_comprehensive_investigation_remains_explicit():
+    workflow, _ = make_workflow()
+
+    task = workflow.plan_query("Investigate C1001 comprehensively.")
+
+    assert task is not None
+    assert task.input["query_kind"] == "investigation"
+
+
 def test_execute_rejects_unsupported_customer_identifier_format():
     from core.contracts.workflow import WorkflowExecutionError
 

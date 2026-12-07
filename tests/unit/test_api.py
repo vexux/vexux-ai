@@ -946,6 +946,85 @@ def test_targeted_device_count_uses_one_workflow_execution_without_investigation
     assert run_calls == []
 
 
+def test_targeted_risk_assessment_returns_deterministic_result_without_report(
+    monkeypatch,
+):
+    from core.contracts.execution import AgentContext
+
+    workflow = _make_actual_multi_entity_workflow()
+    execute_calls = []
+    run_calls = []
+    original_execute = workflow.execute
+    original_run = workflow.run
+
+    def counted_execute(workflow_input, context):
+        execute_calls.append(workflow_input["query_kind"])
+        return original_execute(workflow_input, context)
+
+    def counted_run(customer_id, *args, **kwargs):
+        run_calls.append(customer_id)
+        return original_run(customer_id, *args, **kwargs)
+
+    workflow.execute = counted_execute
+    workflow.run = counted_run
+
+    class Registry:
+        def get(self, name):
+            assert name == "fraud_investigation"
+            return workflow
+
+    class RealAgent:
+        workflow_registry = Registry()
+        planner = None
+
+        def run(self, query, session_id=None, user_id=None, request_id=None):
+            task = workflow.plan_query(query)
+            result = workflow.execute(
+                task.input,
+                AgentContext(
+                    request_id=request_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                ),
+            )
+            return AgentResponse(
+                success=True,
+                output=(
+                    f"{result.subject.customer_id} has a deterministic "
+                    f"{result.risk_assessment.upper()} risk assessment."
+                ),
+                trace=[
+                    Observation(
+                        success=True,
+                        output=result,
+                        metadata={"capability": "workflow"},
+                    )
+                ],
+                metadata={"request_id": request_id},
+            )
+
+    monkeypatch.setattr(api_main, "get_real_agent", lambda: RealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={
+            "query": "What's C1001's risk?",
+            "session_id": "targeted-risk-assessment",
+            "user_id": "investigator",
+        },
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is True
+    assert body["metadata"]["intent"] == "risk_assessment"
+    assert body["investigation"] is None
+    assert body["output"] == (
+        "C1001 has a deterministic MEDIUM risk assessment."
+    )
+    assert execute_calls == ["risk_assessment"]
+    assert run_calls == []
+
+
 @pytest.mark.parametrize(
     ("query", "expected_intent", "expected_workflow_executions"),
     [

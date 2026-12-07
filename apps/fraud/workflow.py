@@ -338,6 +338,27 @@ class FraudInvestigationWorkflow:
                         for item in workflow_input.get("unsupported_entities", [])
                     ],
                 )
+            if query_kind == "risk_assessment":
+                customer_ids = workflow_input.get("customer_ids")
+                if not isinstance(customer_ids, list):
+                    customer_ids = [workflow_input.get("customer_id")]
+                customer_ids = list(dict.fromkeys(
+                    str(item).upper()
+                    for item in customer_ids
+                    if item is not None and str(item).strip()
+                ))
+                if len(customer_ids) != 1 or not is_customer_id(customer_ids[0]):
+                    raise WorkflowExecutionError(
+                        "Risk assessment requires one supported customer ID.",
+                        terminal=True,
+                        retryable=False,
+                        authoritative=True,
+                        failure_category="unsupported_identifier",
+                    )
+                return self.service.get_risk_assessment(
+                    customer_ids[0],
+                    actor=actor,
+                )
             if query_kind == "correlated_analysis":
                 customer_id = workflow_input.get("customer_id")
                 if not is_customer_id(str(customer_id or "")):
@@ -763,25 +784,35 @@ class FraudInvestigationWorkflow:
             r"\b(?:policy|guidelines?|guidance|under our guidelines|under the guidelines)\b",
             normalized,
         ))
-        investigation_intent = bool(re.search(
-            r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|"
-            r"assess fraud|fraud score|risk score|risk assessment)\b|"
-            r"\bwhy\b.*\brisk\b",
+        comprehensive_intent = bool(re.search(
+            r"\b(?:comprehensive|complete|full|entire|all available)\b.*"
+            r"\b(?:investigat(?:e|ion|ing)|fraud assessment|suspicious activity|analysis)\b|"
+            r"\b(?:investigat(?:e|ion|ing)|analy[sz]e)\b.*"
+            r"\b(?:comprehensive|complete|full|entire|all available)\b",
             normalized,
         ))
+        investigation_intent = bool(re.search(
+            r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|"
+            r"assess fraud|fraud score)\b",
+            normalized,
+        )) or comprehensive_intent
         comparison_intent = bool(re.search(r"\bcompare|comparison\b", normalized))
         complex_analysis_intent = bool(re.search(
             r"\b(?:pattern\w*|correlat\w*|across|combined|timeline|chronolog\w*|sequence)\b",
             normalized,
         ))
         target_patterns = (
+            (
+                "risk_assessment",
+                r"\b(?:risk(?:\s+level)?|how risky|risk assessment|risk score|risk is)\b",
+            ),
             ("timeline", r"\b(?:timeline|chronolog\w*|sequence|over time)\b"),
             (
                 "alert_transactions",
                 r"\b(?:transactions?.*(?:linked|associated|flagged).*(?:alerts?)|"
                 r"alerts?.*(?:linked|associated).*(?:transactions?))\b",
             ),
-            ("device_count", r"\bhow many\b.*\bdevices?\b|\bdevice count\b|\bcount\b.*\bdevices?\b"),
+            ("device_count", r"\b(?:how many|which|what)\b.*\bdevices?\b|\bdevice count\b|\bcount\b.*\bdevices?\b|\b(?:connected|linked|associated)\b.*\bdevices?\b"),
             ("transactions", r"\btransactions?\b"),
             ("alerts", r"\balerts?\b"),
             ("accounts", r"\baccounts?\b"),
@@ -840,8 +871,19 @@ class FraudInvestigationWorkflow:
 
         if comparison_intent:
             query_kind = "comparison" if len(customer_ids) >= 2 else "clarification_required"
+        elif re.search(r"\bwhy\b.*\brisk\b", normalized, re.I):
+            query_kind = "investigation"
+        elif targeted_kind == "risk_assessment":
+            query_kind = "risk_assessment" if customer_ids else "clarification_required"
+        elif comprehensive_intent:
+            query_kind = "investigation"
         elif investigation_intent:
             query_kind = "investigation"
+        elif not explicit_policy and customer_ids and re.search(
+            r"\b(?:unusual|suspicious|anomal(?:y|ies)|transaction patterns?)\b",
+            normalized,
+        ):
+            query_kind = "correlated_analysis"
         elif customer_ids and re.search(
             r"\b(?:timeline|chronolog\w*|sequence|over time)\b",
             normalized,

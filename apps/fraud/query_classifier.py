@@ -34,6 +34,12 @@ class UserRole(str, Enum):
 class QueryAction(str, Enum):
     RUN_INVESTIGATION = "run_investigation"
     RETRIEVE_CUSTOMER_EVIDENCE = "retrieve_customer_evidence"
+    RETRIEVE_RISK_ASSESSMENT = "retrieve_risk_assessment"
+    RETRIEVE_TRANSACTION_HISTORY = "retrieve_transaction_history"
+    ANALYZE_TRANSACTIONS = "analyze_transactions"
+    RETRIEVE_CONNECTED_DEVICES = "retrieve_connected_devices"
+    RETRIEVE_CONNECTED_ACCOUNTS = "retrieve_connected_accounts"
+    RETRIEVE_ALERTS = "retrieve_alerts"
     ANALYZE_FRAUD = "analyze_fraud"
     RETRIEVE_POLICY = "retrieve_policy"
     CLARIFY = "clarify"
@@ -109,8 +115,49 @@ _PROGRAMMING_INTENT = re.compile(
     r"products?|scalable product|web app|application development)\b",
     re.IGNORECASE,
 )
+_COMPREHENSIVE_INTENT = re.compile(
+    r"\b(?:comprehensive|complete|full|all available|entire|whole)\b.*"
+    r"\b(?:investigat(?:e|ion)|fraud assessment|suspicious activity|analysis)\b|"
+    r"\b(?:investigat(?:e|ion)|analy[sz]e)\b.*"
+    r"\b(?:comprehensive|complete|full|all available|entire|whole)\b",
+    re.IGNORECASE,
+)
+_RISK_ASSESSMENT_INTENT = re.compile(
+    r"\b(?:risk(?:\s+level)?|how risky|risk assessment|risk score)\b",
+    re.IGNORECASE,
+)
+_TRANSACTION_HISTORY_INTENT = re.compile(
+    r"\b(?:latest|recent|show|list|history|transactions?)\b",
+    re.IGNORECASE,
+)
+_TRANSACTION_ANALYSIS_INTENT = re.compile(
+    r"\b(?:unusual|suspicious|anomal(?:y|ies)|transaction patterns?|activity patterns?|"
+    r"any suspicious transactions?)\b",
+    re.IGNORECASE,
+)
+_CONNECTED_DEVICES_INTENT = re.compile(
+    r"\b(?:devices?|shared[- ]device)\b.*\b(?:connected|linked|associated|shares?)\b|"
+    r"\b(?:connected|linked|associated)\b.*\bdevices?\b",
+    re.IGNORECASE,
+)
+_CONNECTED_ACCOUNTS_INTENT = re.compile(
+    r"\b(?:accounts?|accounts? linked|linked accounts?|suspicious accounts?)\b.*"
+    r"\b(?:connected|linked|associated)\b|"
+    r"\b(?:connected|linked|associated)\b.*\baccounts?\b",
+    re.IGNORECASE,
+)
+_ALERT_LOOKUP_INTENT = re.compile(
+    r"\b(?:alerts?|what alerts?|show alerts?|exist(?:s)? for)\b",
+    re.IGNORECASE,
+)
+_CUSTOMER_OVERVIEW_INTENT = re.compile(
+    r"^\s*(?:tell me|give me|what can you tell me|overview|summarize|summary)\b.*"
+    r"(?:about|of)?\s*(?:customer\s*)?[cC]\d{4}\b|"
+    r"^\s*(?:tell me|give me|overview|summarize|summary)\b.*\b(?:customer|overview)\b",
+    re.IGNORECASE,
+)
 _FOLLOW_UP_REFERENCE = re.compile(
-    r"\b(?:their|them|that customer|this customer|same customer|"
+    r"\b(?:their|them|that|those|this|which|same customer|that customer|this customer|"
     r"those transactions|those alerts|what about|further|more|"
     r"continue|also)\b",
     re.IGNORECASE,
@@ -173,6 +220,24 @@ def classify_query(
         and _FRAUD_DOMAIN.search(normalized)
         and not programming_intent
     )
+    comprehensive_intent = bool(_COMPREHENSIVE_INTENT.search(normalized))
+    risk_intent = bool(_RISK_ASSESSMENT_INTENT.search(normalized))
+    transaction_history_intent = bool(
+        _TRANSACTION_HISTORY_INTENT.search(normalized)
+        and (customer_ids or context_id is not None)
+    )
+    transaction_analysis_intent = bool(
+        _TRANSACTION_ANALYSIS_INTENT.search(normalized)
+        and not re.search(r"\b(?:assess|investigat(?:e|ion|ing)|why)\b", normalized, re.I)
+        and bool(customer_ids or context_id is not None)
+    )
+    connected_devices_intent = bool(_CONNECTED_DEVICES_INTENT.search(normalized))
+    connected_accounts_intent = bool(_CONNECTED_ACCOUNTS_INTENT.search(normalized))
+    alert_lookup_intent = bool(_ALERT_LOOKUP_INTENT.search(normalized))
+    customer_overview_intent = bool(
+        _CUSTOMER_OVERVIEW_INTENT.search(normalized)
+        or (customer_ids and re.search(r"^\s*tell me(?: about)?\b", normalized, re.I))
+    )
 
     if not normalized:
         return QueryClassification(
@@ -194,6 +259,170 @@ def classify_query(
             QueryAction.REJECT,
             (),
             "programming_outside_supported_scope",
+        )
+
+    if policy_intent and not explicit_evidence:
+        return QueryClassification(
+            QueryCategory.FRAUD_POLICY,
+            "fraud_policy",
+            selected_role,
+            customer_id,
+            QueryAction.RETRIEVE_POLICY,
+            (),
+            "policy_guidance_intent",
+        )
+
+    customer_targeted_intent = bool(
+        comprehensive_intent
+        or risk_intent
+        or transaction_history_intent
+        or transaction_analysis_intent
+        or connected_devices_intent
+        or connected_accounts_intent
+        or alert_lookup_intent
+        or customer_overview_intent
+    )
+    if selected_role is UserRole.SUPPORT and customer_targeted_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        intent = (
+            "comprehensive_investigation" if comprehensive_intent
+            else "customer_overview" if customer_overview_intent
+            else "customer_evidence"
+        )
+        return QueryClassification(
+            QueryCategory.UNSUPPORTED_QUERY,
+            intent,
+            selected_role,
+            resolved_id,
+            QueryAction.REJECT,
+            (),
+            "role_scope_customer_data_denied",
+        )
+
+    if comprehensive_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        if resolved_id:
+            return QueryClassification(
+                QueryCategory.CUSTOMER_INVESTIGATION,
+                "comprehensive_investigation",
+                selected_role,
+                resolved_id,
+                QueryAction.RUN_INVESTIGATION,
+                (),
+                "explicit_comprehensive_investigation",
+            )
+        return QueryClassification(
+            QueryCategory.CLARIFICATION_REQUIRED,
+            "comprehensive_investigation",
+            selected_role,
+            None,
+            QueryAction.CLARIFY,
+            ("customer_id",),
+            "comprehensive_investigation_target_missing",
+        )
+
+    if risk_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        if resolved_id:
+            return QueryClassification(
+                QueryCategory.CUSTOMER_EVIDENCE,
+                "risk_assessment",
+                selected_role,
+                resolved_id,
+                QueryAction.RETRIEVE_RISK_ASSESSMENT,
+                (),
+                "targeted_risk_assessment",
+            )
+        return QueryClassification(
+            QueryCategory.CLARIFICATION_REQUIRED,
+            "risk_assessment",
+            selected_role,
+            None,
+            QueryAction.CLARIFY,
+            ("customer_id",),
+            "risk_assessment_target_missing",
+        )
+
+    if connected_devices_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        return QueryClassification(
+            QueryCategory.CUSTOMER_EVIDENCE if resolved_id else QueryCategory.CLARIFICATION_REQUIRED,
+            "connected_devices",
+            selected_role,
+            resolved_id,
+            QueryAction.RETRIEVE_CUSTOMER_EVIDENCE if resolved_id else QueryAction.CLARIFY,
+            () if resolved_id else ("customer_id",),
+            "targeted_connected_devices",
+        )
+
+    if connected_accounts_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        return QueryClassification(
+            QueryCategory.CUSTOMER_EVIDENCE if resolved_id else QueryCategory.CLARIFICATION_REQUIRED,
+            "connected_accounts",
+            selected_role,
+            resolved_id,
+            QueryAction.RETRIEVE_CUSTOMER_EVIDENCE if resolved_id else QueryAction.CLARIFY,
+            () if resolved_id else ("customer_id",),
+            "targeted_connected_accounts",
+        )
+
+    if alert_lookup_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        return QueryClassification(
+            QueryCategory.CUSTOMER_EVIDENCE if resolved_id else QueryCategory.CLARIFICATION_REQUIRED,
+            "alert_lookup",
+            selected_role,
+            resolved_id,
+            QueryAction.RETRIEVE_CUSTOMER_EVIDENCE if resolved_id else QueryAction.CLARIFY,
+            () if resolved_id else ("customer_id",),
+            "targeted_alert_lookup",
+        )
+
+    if transaction_analysis_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        return QueryClassification(
+            QueryCategory.CUSTOMER_EVIDENCE if resolved_id else QueryCategory.CLARIFICATION_REQUIRED,
+            "transaction_analysis",
+            selected_role,
+            resolved_id,
+            QueryAction.RETRIEVE_CUSTOMER_EVIDENCE if resolved_id else QueryAction.CLARIFY,
+            () if resolved_id else ("customer_id",),
+            "targeted_transaction_analysis",
+        )
+
+    if transaction_history_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        return QueryClassification(
+            QueryCategory.CUSTOMER_EVIDENCE if resolved_id else QueryCategory.CLARIFICATION_REQUIRED,
+            "transaction_history",
+            selected_role,
+            resolved_id,
+            QueryAction.RETRIEVE_CUSTOMER_EVIDENCE if resolved_id else QueryAction.CLARIFY,
+            () if resolved_id else ("customer_id",),
+            "targeted_transaction_history",
+        )
+
+    if customer_overview_intent:
+        resolved_id = customer_id or (context_id if follow_up else None)
+        if resolved_id:
+            return QueryClassification(
+                QueryCategory.CLARIFICATION_REQUIRED,
+                "customer_overview",
+                selected_role,
+                resolved_id,
+                QueryAction.CLARIFY,
+                ("requested_overview_detail",),
+                "customer_overview_detail_ambiguous",
+            )
+        return QueryClassification(
+            QueryCategory.CLARIFICATION_REQUIRED,
+            "customer_overview",
+            selected_role,
+            None,
+            QueryAction.CLARIFY,
+            ("customer_id", "requested_overview_detail"),
+            "customer_overview_missing_information",
         )
 
     if explicit_evidence or (

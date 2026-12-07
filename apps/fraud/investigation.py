@@ -377,6 +377,61 @@ class FraudInvestigationService:
             resources_consulted=consulted,
         )
 
+    def get_risk_assessment(self, customer_id: str, actor: str = DEFAULT_ACTOR) -> InvestigationResult:
+        """Return the existing deterministic risk assessment without a full report workflow."""
+        if not isinstance(customer_id, str) or not customer_id.strip():
+            raise ValueError("customer_id must be a non-empty string.")
+        customer_id = customer_id.strip()
+        evidence = EvidenceSet()
+        consulted: list[str] = []
+
+        for resource_type, resource_name in (
+            ("knowledge_graph", "customer_graph"),
+            ("knowledge_graph", "fraud_graph"),
+            ("knowledge_source", "business_db"),
+        ):
+            self._authorize(actor, resource_type, resource_name)
+
+        customer_graph = self.graph_registry.get("customer_graph")
+        customer_node = customer_graph.get_node(customer_id)
+        consulted.append("customer_graph")
+        fraud_graph = self.graph_registry.get("fraud_graph")
+        fraud_neighbors = fraud_graph.get_neighbors(customer_id, direction="both")
+        consulted.append("fraud_graph")
+
+        business_db = self.source_registry.get("business_db")
+        transaction_rows = business_db.retrieve(
+            "SELECT t.transaction_id, t.account_id, t.customer_id, t.merchant_id, "
+            "m.merchant_name AS merchant_name, c.full_name AS customer_name, "
+            "t.amount, t.currency, t.occurred_at, t.status "
+            "FROM transactions AS t "
+            "LEFT JOIN merchants AS m ON m.merchant_id = t.merchant_id "
+            "LEFT JOIN customers AS c ON c.customer_id = t.customer_id "
+            "WHERE t.customer_id = %s ORDER BY t.occurred_at",
+            parameters=(customer_id,),
+        )
+        alert_rows = business_db.retrieve(
+            "SELECT alert_id, customer_id, transaction_id, alert_type, severity, status "
+            "FROM fraud_alerts WHERE customer_id = %s ORDER BY created_at",
+            parameters=(customer_id,),
+        )
+        investigation_rows = business_db.retrieve(
+            "SELECT investigation_id, customer_id, fraud_case_id, status "
+            "FROM investigations WHERE customer_id = %s ORDER BY opened_at",
+            parameters=(customer_id,),
+        )
+        consulted.append("business_db")
+
+        return self.build_result(
+            customer_node=customer_node,
+            fraud_neighbors=fraud_neighbors,
+            transaction_rows=transaction_rows,
+            alert_rows=alert_rows,
+            investigation_rows=investigation_rows,
+            evidence=evidence,
+            resources_consulted=consulted,
+        )
+
     def investigate(self, customer_id: str, actor: str = DEFAULT_ACTOR) -> InvestigationResult:
         if not isinstance(customer_id, str) or not customer_id.strip():
             raise ValueError("customer_id must be a non-empty string.")

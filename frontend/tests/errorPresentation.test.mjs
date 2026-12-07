@@ -7,6 +7,7 @@ import {
   getResponseMessage,
   getResponsePresentation,
   isPartialResponse,
+  shouldRenderRagSection,
 } from '../src/errorPresentation.ts'
 
 function response(category, message = '', overrides = {}) {
@@ -130,6 +131,21 @@ test('completed deterministic evidence remains visible after narrative failure',
 
   assert.equal(canRenderInvestigation(result), true)
   assert.equal(canRenderRagReferences(result), false)
+})
+
+test('RAG section is hidden unless retrieval was requested or attempted', () => {
+  assert.equal(shouldRenderRagSection(response('provider_unavailable', '', {
+    success: true,
+    rag_retrieval: { status: 'not_requested', returned_count: 0, references: [] },
+  })), false)
+  assert.equal(shouldRenderRagSection(response('provider_unavailable', '', {
+    success: true,
+    rag_retrieval: { status: 'retrieved', returned_count: 2, references: [] },
+  })), true)
+  assert.equal(shouldRenderRagSection(response('provider_unavailable', '', {
+    success: false,
+    rag_retrieval: { status: 'error', returned_count: 0, references: [] },
+  })), true)
 })
 
 test('RAG references require the explicit safe-display contract', () => {
