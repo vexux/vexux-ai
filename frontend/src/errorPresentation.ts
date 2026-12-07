@@ -45,5 +45,21 @@ export function getFailureHeading(response: FraudResponse | undefined): string {
 }
 
 export function canRenderInvestigation(response: FraudResponse | undefined): boolean {
-  return response?.success === true || isPartialResponse(response)
+  if (!response) return false
+  if (response.success === true || isPartialResponse(response)) return true
+
+  const failureCategory = response.failure?.category
+    ?? (typeof response.metadata.failure_category === 'string'
+      ? response.metadata.failure_category
+      : undefined)
+  if (failureCategory !== 'response_generation_failed') return false
+
+  return response.investigation?.deterministic_assessment === true
+    || response.aggregate_investigation?.entity_results.some(
+      (report) => report.deterministic_assessment === true,
+    ) === true
+}
+
+export function canRenderRagReferences(response: FraudResponse | undefined): boolean {
+  return response?.metadata.rag_references_safe === true
 }

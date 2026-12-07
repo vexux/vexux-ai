@@ -5,6 +5,7 @@ import type { FraudResponse } from '../types'
 import { useConversations } from '../conversations'
 import { useAuth } from '../auth'
 import {
+  canRenderRagReferences,
   canRenderInvestigation,
   getFailureHeading,
   getResponseMessage,
@@ -105,7 +106,7 @@ export default function ChatWorkspace() {
                 ) : (
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>{supportMode ? 'Vexux Policy Assistant' : 'Vexux Investigator'}</div>
-                    {message.text && <div role={message.response?.success === false && !isPartialResponse(message.response) ? 'alert' : 'status'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false && !isPartialResponse(message.response) ? 'border-rose-200 bg-rose-50 text-rose-800' : isPartialResponse(message.response) ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">{getFailureHeading(message.response)}</p>}{message.text}</div>}
+                    {message.text && <div role={message.response?.success === false && !isPartialResponse(message.response) ? 'alert' : 'status'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false && !isPartialResponse(message.response) ? 'border-rose-200 bg-rose-50 text-rose-800' : isPartialResponse(message.response) ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">{getFailureHeading(message.response)}</p>}{message.text}{message.response?.success === false && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
                     {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
@@ -151,7 +152,7 @@ export default function ChatWorkspace() {
                         {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Policy reference retrieval failed. Please try again.</p>}
                         {message.response.rag_retrieval.status === 'no_results' && <p className="mt-2 text-sm text-slate-500">No sufficiently relevant policy context was returned.</p>}
                         {message.response.rag_retrieval.status === 'not_requested' && <p className="mt-2 text-sm text-slate-500">Policy RAG was not requested for this question.</p>}
-                        {message.response.rag_retrieval.references.map((reference, index) => (
+                        {canRenderRagReferences(message.response) && message.response.rag_retrieval.references.map((reference, index) => (
                           <details key={`${reference.source ?? 'source'}-${index}`} className="mt-2 rounded-lg border border-slate-100 px-3 py-2">
                             <summary className="cursor-pointer text-sm font-semibold text-slate-700">{reference.document_name || reference.source || 'Reference'}{reference.section_title ? ` — ${reference.section_title}` : ''}{typeof reference.score === 'number' ? ` · score ${reference.score.toFixed(3)}` : ''}</summary>
                             {reference.excerpt ? <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-slate-600">{reference.excerpt}</p> : <p className="mt-2 text-xs text-slate-500">No excerpt metadata was returned.</p>}

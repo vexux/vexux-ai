@@ -5,7 +5,13 @@ from core.contracts.execution import Intent, Plan, Task
 from core.tools.registry import ToolRegistry
 
 
-class UnsupportedCapabilityError(ValueError):
+class StructuredPlanError(ValueError):
+    """A generated structured intent or plan violates its output contract."""
+
+    code = "workflow_contract"
+
+
+class UnsupportedCapabilityError(StructuredPlanError):
     """Raised when a model proposes a capability outside the runtime contract."""
 
 
@@ -166,7 +172,20 @@ User: {query}
 
         try:
             data = json.loads(response)
+            if not isinstance(data, dict):
+                raise ValueError("Intent response must be a JSON object.")
+            if set(data) != {"intent", "confidence", "entities"}:
+                raise ValueError(
+                    "Intent response must contain exactly intent, confidence, and entities."
+                )
             intent = data["intent"]
+            if not isinstance(intent, str):
+                raise ValueError("Intent name must be a string.")
+            if (
+                not isinstance(data["confidence"], (int, float))
+                or isinstance(data["confidence"], bool)
+            ):
+                raise ValueError("Intent confidence must be a number.")
             confidence = float(data.get("confidence", 0.0))
             entities = data.get("entities", {})
 
@@ -183,8 +202,10 @@ User: {query}
                 entities=entities,
             )
 
+        except StructuredPlanError:
+            raise
         except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid intent response: {exc}") from exc
+            raise StructuredPlanError(f"Invalid intent response: {exc}") from exc
 
     def _planning_prompt(
         self,
@@ -325,7 +346,11 @@ Field rules:
 
     def _parse_plan(self, response: str) -> Plan:
 
+        if not isinstance(response, str):
+            raise StructuredPlanError("Plan response must be text.")
         response = response.strip()
+        if not response:
+            raise StructuredPlanError("Plan response must not be empty.")
 
         if response.startswith("```"):
 
@@ -341,6 +366,8 @@ Field rules:
 
             if not isinstance(data, dict):
                 raise ValueError("Plan response must be a JSON object.")
+            if set(data) != {"tasks"}:
+                raise ValueError("Plan response must contain only the 'tasks' field.")
 
             raw_tasks = data.get("tasks")
 
@@ -389,10 +416,12 @@ Field rules:
 
             return Plan(tasks=tasks)
 
-        except UnsupportedCapabilityError:
+        except StructuredPlanError:
             raise
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid structured plan response: {exc}") from exc
+            raise StructuredPlanError(
+                f"Invalid structured plan response: {exc}"
+            ) from exc
 
     def _parse_task(
         self,
@@ -403,6 +432,10 @@ Field rules:
 
         if not isinstance(raw_task, dict):
             raise ValueError(f"Task {index} must be a JSON object.")
+        if not set(raw_task).issubset(
+            {"id", "description", "capability", "input", "depends_on"}
+        ):
+            raise ValueError(f"Task {index} contains unexpected fields.")
 
         task_id = raw_task.get("id")
         description = raw_task.get("description")
@@ -504,7 +537,15 @@ Field rules:
                 index,
             )
 
-        depends_on = raw_task.get("depends_on") if isinstance(raw_task.get("depends_on"), list) else []
+        depends_on = raw_task.get("depends_on", [])
+        if not isinstance(depends_on, list) or not all(
+            isinstance(dependency, str) and dependency
+            for dependency in depends_on
+        ):
+            raise ValueError(
+                f"Task '{task_id}' has malformed 'depends_on' value; "
+                "must be a list of task IDs."
+            )
 
         return Task(
             id=task_id,

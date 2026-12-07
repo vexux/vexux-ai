@@ -257,6 +257,34 @@ def test_support_unsupported_query_receives_role_specific_guidance(monkeypatch):
     assert "Support access is limited to fraud policies" in body["failure"]["message"]
 
 
+def test_admin_unsupported_query_lists_supported_capabilities(monkeypatch):
+    def unexpected_agent_initialization():
+        raise AssertionError("Unsupported queries must not initialize the agent.")
+
+    monkeypatch.setattr(api_main, "get_real_agent", unexpected_agent_initialization)
+    app.dependency_overrides[get_investigator_principal] = lambda: _test_principal(
+        "investigator"
+    )
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "How can I build a scalable product in Python?"},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["failure"]["category"] == "unsupported_query"
+    for capability in (
+        "fraud investigations",
+        "customer activity",
+        "suspicious transaction analysis",
+        "alerts",
+        "connected-entity evidence",
+        "risk assessments",
+        "fraud investigation policies",
+    ):
+        assert capability in body["failure"]["message"]
+
+
 def test_failed_agent_observation_does_not_expose_technical_error_details():
     serialized = api_main._serialize_agent_observations([
         Observation(
@@ -318,12 +346,100 @@ def test_response_generation_failure_is_structured_and_hides_provider_metadata(
     assert response.status_code == 200
     assert body["success"] is False
     assert body["failure"]["category"] == "provider_unavailable"
+    assert body["failure"]["request_id"] == body["request_id"]
     assert body["failure"]["retryable"] is True
     assert body["error"] == (
         "Response generation is temporarily unavailable. Please try again."
     )
     assert "response_error" not in body["metadata"]
     assert "internal-provider" not in response.text
+    assert body["metadata"]["rag_references_safe"] is False
+
+
+def test_provider_initialization_failure_uses_safe_provider_category(monkeypatch):
+    from core.model_gateway.gateway import ModelProviderError
+
+    def failed_initialization():
+        raise ModelProviderError("private-provider-name", "ImportError")
+
+    monkeypatch.setattr(api_main, "get_real_agent", failed_initialization)
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Explain the fraud investigation policy."},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is False
+    assert body["failure"]["category"] == "provider_unavailable"
+    assert body["failure"]["request_id"] == body["request_id"]
+    assert body["failure"]["retryable"] is True
+    assert "private-provider-name" not in response.text
+
+
+def test_synthesis_failure_preserves_deterministic_investigation_report(monkeypatch):
+    from apps.fraud.domain import Customer, InvestigationResult
+    from core.contracts.execution import Task
+
+    class StubWorkflow:
+        def plan_query(self, query, customer_id=None):
+            return Task(
+                id="risk-explanation",
+                description="Explain the deterministic risk assessment",
+                input={
+                    "query": query,
+                    "query_kind": "risk_explanation",
+                    "customer_id": customer_id or "C1001",
+                },
+                metadata={
+                    "capability": "workflow",
+                    "workflow": "fraud_investigation",
+                },
+            )
+
+    class StubRegistry:
+        def get(self, _name):
+            return StubWorkflow()
+
+    class StubRealAgent:
+        workflow_registry = StubRegistry()
+
+        def run(self, _query, **_kwargs):
+            return AgentResponse(
+                success=False,
+                error="private model endpoint details",
+                trace=[
+                    Observation(
+                        success=True,
+                        output=InvestigationResult(
+                            Customer("C1001", "Alice Smith"),
+                            risk_assessment="high",
+                        ),
+                        metadata={"capability": "workflow"},
+                    )
+                ],
+                metadata={
+                    "failure_category": "response_generation_failed",
+                    "response_error": {"code": "response_generation_failed"},
+                },
+            )
+
+    monkeypatch.setattr(api_main, "get_real_agent", lambda: StubRealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Why is C1001 high risk?"},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is False
+    assert body["failure"]["category"] == "response_generation_failed"
+    assert body["investigation"]["summary"]["risk_assessment"] == "high"
+    assert body["investigation"]["deterministic_assessment"] is True
+    assert body["metadata"]["rag_references_safe"] is False
+    assert body["rag_references"] == []
+    assert body["rag_retrieval"]["references"] == []
+    assert "private model endpoint" not in response.text
 
 
 def test_session_and_user_id_propagation():

@@ -21,6 +21,7 @@ from agent.response_synthesizer import (
     ResponseSynthesisError,
     ResponseSynthesizer,
 )
+from core.model_gateway.gateway import ModelGenerationError
 
 class Agent:
 
@@ -161,6 +162,14 @@ class Agent:
                         trace=[],
                         metadata={
                             "request_id": context.request_id,
+                            "session_id": context.session_id,
+                            "user_id": context.user_id,
+                            "failure_category": exc.code,
+                            "retryable": exc.code in {
+                                "provider_unavailable",
+                                "response_generation_failed",
+                                "context_window_exceeded",
+                            },
                             "policy": actor_decision.policy_name,
                             "actor_id": context.user_id,
                         },
@@ -402,7 +411,31 @@ class Agent:
                         tasks=recovery_plan.tasks + remaining_tasks
                     )
 
-            except UnsupportedCapabilityError:
+            except ModelGenerationError as exc:
+                self._emit_progress(
+                    "planning_failed",
+                    "planning",
+                    "Model generation could not be completed.",
+                    status="failed",
+                )
+                return AgentResponse(
+                    success=False,
+                    output=None,
+                    error=str(exc),
+                    trace=context.observations,
+                    metadata={
+                        "request_id": context.request_id,
+                        "session_id": context.session_id,
+                        "user_id": context.user_id,
+                        "failure_category": exc.code,
+                        "retryable": exc.code in {
+                            "provider_unavailable",
+                            "response_generation_failed",
+                        },
+                        "response_error": {"code": exc.code},
+                    },
+                )
+            except UnsupportedCapabilityError as exc:
                 self._emit_progress(
                     "planning_failed",
                     "planning",
@@ -421,6 +454,8 @@ class Agent:
                         "request_id": context.request_id,
                         "session_id": context.session_id,
                         "user_id": context.user_id,
+                        "failure_category": exc.code,
+                        "retryable": False,
                     },
                 )
             except ValueError as exc:
@@ -440,6 +475,11 @@ class Agent:
                         "request_id": context.request_id,
                         "session_id": context.session_id,
                         "user_id": context.user_id,
+                        **(
+                            {"failure_category": exc.code, "retryable": False}
+                            if getattr(exc, "code", None) == "workflow_contract"
+                            else {}
+                        ),
                     },
                 )
 
@@ -1140,6 +1180,12 @@ class Agent:
                         trace=context.observations,
                         metadata={
                             "request_id": context.request_id,
+                            "failure_category": exc.code,
+                            "retryable": exc.code in {
+                                "provider_unavailable",
+                                "response_generation_failed",
+                                "context_window_exceeded",
+                            },
                             "response_error": {
                                 "code": exc.code,
                                 **exc.details,

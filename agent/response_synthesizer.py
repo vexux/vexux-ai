@@ -260,6 +260,12 @@ class ResponseSynthesizer:
                 max_new_tokens=300,
                 do_sample=False,
             )
+            if not isinstance(answer, str) or not answer.strip():
+                raise ResponseSynthesisError(
+                    "The model returned an empty or non-text response.",
+                    code="response_generation_failed",
+                )
+            answer = answer.strip()
             generation_succeeded = True
         except Exception as exc:
             if isinstance(exc, ResponseSynthesisError):

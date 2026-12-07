@@ -2,7 +2,7 @@ import os
 
 from rag.pipeline import RAGPipeline
 
-from core.model_gateway.gateway import ModelGateway
+from core.model_gateway.gateway import ModelGateway, ModelProviderError
 from core.tools.registry import ToolRegistry
 from core.tools.calculator import CalculatorTool
 from core.tools.string_formatter import StringFormatterTool
@@ -48,63 +48,64 @@ def create_agent(rag_documents_path=None, *, enable_rag=True):
     config = get_config()
     provider_name = config.model_provider
 
-    if provider_name == "mistral":
-        from models.providers.mistral import MistralProvider
-
-        provider = MistralProvider(
-            model_name=config.mistral_model,
-            api_key=config.mistral_api_key,
-        )
-
-    elif provider_name == "qwen":
-        from models.providers.qwen import QwenProvider
-
-        provider = QwenProvider(
-            model_name=config.qwen_model,
-            adapter_path=config.qwen_adapter_path,
-        )
-
-    elif provider_name == "qwen3":
-        from models.providers.qwen3 import Qwen3Provider
-
-        provider = Qwen3Provider(
-            model_path=config.qwen3_model_path,
-            fallback_model_path=config.qwen3_fallback_model_path,
-            max_input_tokens=config.qwen3_max_input_tokens,
-            max_new_tokens=config.qwen3_max_new_tokens,
-        )
-
-    elif provider_name == "llama_cpp":
-        from models.providers.llama_cpp import LlamaCppProvider
-
-        provider = LlamaCppProvider(
-            model_path=config.llama_cpp_model_path,
-            n_ctx=config.llama_cpp_n_ctx,
-            n_threads=config.llama_cpp_n_threads,
-            max_new_tokens=config.llama_cpp_max_new_tokens,
-        )
-
-    elif provider_name == "ollama":
-        from models.providers.ollama import OllamaProvider
-
-        provider = OllamaProvider(
-            model_name=config.ollama_model,
-            host=config.ollama_host,
-        )
-
-    elif provider_name == "fake":
-        # Deterministic fake provider for local testing and portability
-        try:
-            from models.providers.fake import FakeProvider
-            provider = FakeProvider(model_name=config.fake_model)
-        except Exception as exc:
-            raise ValueError(f"Failed to initialize fake provider: {exc}") from exc
-
-    else:
-
+    if provider_name not in {"mistral", "qwen", "qwen3", "llama_cpp", "ollama", "fake"}:
         raise ValueError(
             f"Unsupported MODEL_PROVIDER: {provider_name}"
         )
+    try:
+        if provider_name == "mistral":
+            from models.providers.mistral import MistralProvider
+
+            provider = MistralProvider(
+                model_name=config.mistral_model,
+                api_key=config.mistral_api_key,
+            )
+
+        elif provider_name == "qwen":
+            from models.providers.qwen import QwenProvider
+
+            provider = QwenProvider(
+                model_name=config.qwen_model,
+                adapter_path=config.qwen_adapter_path,
+            )
+
+        elif provider_name == "qwen3":
+            from models.providers.qwen3 import Qwen3Provider
+
+            provider = Qwen3Provider(
+                model_path=config.qwen3_model_path,
+                fallback_model_path=config.qwen3_fallback_model_path,
+                max_input_tokens=config.qwen3_max_input_tokens,
+                max_new_tokens=config.qwen3_max_new_tokens,
+            )
+
+        elif provider_name == "llama_cpp":
+            from models.providers.llama_cpp import LlamaCppProvider
+
+            provider = LlamaCppProvider(
+                model_path=config.llama_cpp_model_path,
+                n_ctx=config.llama_cpp_n_ctx,
+                n_threads=config.llama_cpp_n_threads,
+                max_new_tokens=config.llama_cpp_max_new_tokens,
+            )
+
+        elif provider_name == "ollama":
+            from models.providers.ollama import OllamaProvider
+
+            provider = OllamaProvider(
+                model_name=config.ollama_model,
+                host=config.ollama_host,
+            )
+
+        else:
+            from models.providers.fake import FakeProvider
+
+            provider = FakeProvider(model_name=config.fake_model)
+    except Exception as exc:
+        raise ModelProviderError(
+            provider_name,
+            type(exc).__name__,
+        ) from exc
 
     model_gateway = ModelGateway(
         provider=provider

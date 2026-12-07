@@ -226,6 +226,33 @@ def test_malformed_tool_arguments_are_rejected():
         planner_for(response).create_plan("Calculate abc")
 
 
+def test_malformed_dependencies_are_rejected_as_workflow_contract():
+    response = plan({
+        **task("task-1", "model", {"query": "answer"}),
+        "depends_on": "task-2",
+    })
+
+    with pytest.raises(ValueError, match="malformed 'depends_on'") as error:
+        planner_for(response).create_plan("Hello")
+
+    assert error.value.code == "workflow_contract"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        '{"intent": "general", "entities": {}}',
+        '{"intent": "general", "confidence": "high", "entities": {}}',
+        '{"intent": "general", "confidence": 0.9, "entities": {}, "extra": true}',
+    ],
+)
+def test_intent_output_must_match_complete_contract(response):
+    with pytest.raises(ValueError, match="Invalid intent response") as error:
+        planner_for(response).understand_intent("Hello")
+
+    assert error.value.code == "workflow_contract"
+
+
 def test_unknown_tool_is_rejected():
     response = plan(task(
         "task-1",

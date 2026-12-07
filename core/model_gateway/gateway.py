@@ -1,7 +1,33 @@
+import json
 from collections.abc import Mapping
 
 from core.contracts.capabilities import ModelProviderContract
 from core.observability import classify_error, duration_ms, log_event, metrics, timed
+
+
+class ModelGenerationError(RuntimeError):
+    """Base class for failures at the model generation boundary."""
+
+
+class ModelProviderError(ModelGenerationError):
+    """A provider failed during initialization or generation."""
+
+    code = "provider_unavailable"
+
+    def __init__(self, provider: str, diagnostic_type: str) -> None:
+        self.provider = provider
+        self.diagnostic_type = diagnostic_type
+        super().__init__("The configured model provider could not generate a response.")
+
+
+class InvalidModelOutputError(ModelGenerationError):
+    """A provider returned output that violates the generation contract."""
+
+    code = "response_generation_failed"
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__("The model returned an invalid response.")
 
 
 class PromptBudgetUnavailableError(RuntimeError):
@@ -38,21 +64,72 @@ class ModelGateway:
         **kwargs
     ) -> str:
         start = timed()
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be a non-empty string.")
         provider_name = self.provider.name
         if callable(provider_name):
             provider_name = provider_name()
         try:
             result = self.provider.generate(prompt, **kwargs)
+        except ValueError:
+            raise
         except Exception as exc:
             metrics.increment("provider_failures")
             log_event(
                 "model.generate.failed",
                 provider=provider_name,
                 status="failed",
+                failure_category=ModelProviderError.code,
                 duration_ms=duration_ms(start),
                 error_class=classify_error(exc),
             )
-            raise
+            raise ModelProviderError(
+                str(provider_name),
+                type(exc).__name__,
+            ) from exc
+        if not isinstance(result, str):
+            metrics.increment("invalid_model_outputs")
+            log_event(
+                "model.generate.invalid_output",
+                provider=provider_name,
+                status="failed",
+                failure_category=InvalidModelOutputError.code,
+                reason="non_text",
+                duration_ms=duration_ms(start),
+            )
+            raise InvalidModelOutputError("non_text")
+        result = result.strip()
+        if not result:
+            metrics.increment("invalid_model_outputs")
+            log_event(
+                "model.generate.invalid_output",
+                provider=provider_name,
+                status="failed",
+                failure_category=InvalidModelOutputError.code,
+                reason="empty",
+                duration_ms=duration_ms(start),
+            )
+            raise InvalidModelOutputError("empty")
+        if kwargs.get("response_format") == "json":
+            json_content = result
+            if json_content.startswith("```"):
+                lines = json_content.splitlines()[1:]
+                if lines and lines[-1].strip() == "```":
+                    lines = lines[:-1]
+                json_content = "\n".join(lines).strip()
+            try:
+                json.loads(json_content)
+            except json.JSONDecodeError as exc:
+                metrics.increment("invalid_model_outputs")
+                log_event(
+                    "model.generate.invalid_output",
+                    provider=provider_name,
+                    status="failed",
+                    failure_category=InvalidModelOutputError.code,
+                    reason="malformed_json",
+                    duration_ms=duration_ms(start),
+                )
+                raise InvalidModelOutputError("malformed_json") from exc
         log_event(
             "model.generate.completed",
             provider=provider_name,

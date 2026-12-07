@@ -4167,3 +4167,154 @@ Limitations and deferred work
   existing FastAPI security dependencies and HTTP status responses rather
   than being translated into the fraud endpoint's structured body.
 - No commit or push was made.
+
+Vexux AI: Phase 3 - Reliable Answer Generation & Recovery
+========================================================
+
+Root causes identified
+----------------------
+- Source-confirmed: `ModelGateway.generate` previously returned provider
+  output without checking its type, emptiness, or JSON syntax, and propagated
+  provider exceptions without a stable error category.
+- Source-confirmed: planner consumers validated some plan fields, but malformed
+  `depends_on` values were silently replaced with an empty list and intent
+  output fields could be defaulted.
+- Source-confirmed: response synthesis accepted blank text from a gateway
+  implementation that did not itself validate output.
+- Source-confirmed: the fraud API already retained successful workflow
+  observations when synthesis failed and could rebuild a deterministic
+  investigation report from them. The frontend's report visibility gate
+  suppressed that report for hard answer-generation failures.
+- Source-confirmed: the mixed Agent/API path returned retrieved references
+  without an explicit safe-display indicator. The Admin unsupported-query
+  message also did not enumerate its supported fraud capabilities.
+
+Files changed
+-------------
+- `core/model_gateway/gateway.py`
+- `core/composition.py`
+- `agent/planner.py`
+- `agent/response_synthesizer.py`
+- `agent/agent.py`
+- `api/main.py`
+- `frontend/src/errorPresentation.ts`
+- `frontend/src/components/ChatWorkspace.tsx`
+- `frontend/tests/errorPresentation.test.mjs`
+- `tests/unit/test_model_gateway_response_validation.py` (new)
+- `tests/unit/test_response_generation_validation.py` (new)
+- `tests/unit/test_structured_planning.py`
+- `tests/unit/test_api.py`
+- `VEXUX_AUDIT_REPORT.txt`
+
+Generation, validation, and error behavior
+-------------------------------------------
+- The gateway rejects non-text and empty/whitespace output. For calls declaring
+  `response_format="json"`, it parses the JSON before returning it; existing
+  fenced-JSON planner output remains accepted for compatibility.
+- Provider construction and non-input generation exceptions are wrapped in a
+  typed `provider_unavailable` error, preserving the original exception as the
+  internal cause. Gateway failure events record the category and exception
+  class without exception text; user-facing exception text is generic.
+- Provider `ValueError` input-validation behavior remains intact, including
+  Qwen3's existing prompt and response-format validation. Existing configured
+  provider selection and fallback behavior were not changed.
+- Planner output validation now rejects missing or unexpected intent fields,
+  invalid confidence/entity types, unexpected plan/task fields, and malformed
+  dependencies. These failures carry `workflow_contract`.
+- Synthesis independently rejects empty or non-text output, including when a
+  nonstandard gateway implementation is injected. It does not impose JSON
+  parsing on normal prose responses.
+- API failures retain the Phase 2 `failure` payload, request ID, category,
+  safe message, and retryability. Existing `error` and
+  `metadata.failure_category` fields remain.
+- Admin unsupported-query guidance now enumerates fraud investigations,
+  customer activity and suspicious transaction analysis, alerts and
+  connected-entity evidence, risk assessments, and fraud investigation
+  policies. Support wording and authorization remain restricted as before.
+
+Recovery and evidence integrity
+-------------------------------
+- No generation retry was added. This avoids repeating investigations or
+  side-effecting work; there is no provider switch, fake fallback, or
+  fabricated answer.
+- Successful observations remain attached to failed synthesis responses. The
+  API continues to serialize an available deterministic investigation report;
+  the frontend can display it after a `response_generation_failed` result only
+  when the report explicitly indicates a deterministic assessment. Partial
+  reports continue to use the existing partial-result behavior.
+- RAG references require `metadata.rag_references_safe == true` for frontend
+  display. The API sets this flag only for successful, non-partial responses
+  and removes references from the mixed Agent response when that condition is
+  false.
+- Deterministic risk-scoring code and authorization checks were not changed.
+  The new regression test confirms a completed high-risk assessment remains
+  in the response when narrative generation fails.
+
+Validation actually executed
+----------------------------
+- Focused backend/provider/API command (result: **86 passed, 39 deselected**):
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_qwen3_provider.py tests/unit/test_llama_cpp_provider.py tests/unit/test_structured_planning.py tests/unit/test_api.py -k 'test_model_gateway_response_validation or test_response_generation_validation or test_qwen3_provider or test_llama_cpp_provider or test_structured_planning or test_support_unsupported_query_receives_role_specific_guidance or test_admin_unsupported_query_lists_supported_capabilities or test_response_generation_failure_is_structured_and_hides_provider_metadata or test_provider_initialization_failure_uses_safe_provider_category or test_synthesis_failure_preserves_deterministic_investigation_report or test_query_classifier_prevents_model_routing_for_unsupported_or_ambiguous'
+  ```
+
+- API-focused command after the final API reference-safety change (result:
+  **5 passed, 42 deselected**):
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_api.py -k 'response_generation_failure_is_structured_and_hides_provider_metadata or provider_initialization_failure_uses_safe_provider_category or synthesis_failure_preserves_deterministic_investigation_report or admin_unsupported_query_lists_supported_capabilities or support_unsupported_query_receives_role_specific_guidance'
+  ```
+
+- Broader backend regression command (result: **183 passed, 1 failed**):
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_structured_planning.py tests/unit/test_fraud_rag.py tests/unit/test_fraud_workflow.py tests/unit/test_fraud_query_classifier.py tests/unit/test_policy.py tests/unit/test_phase5_security.py tests/unit/test_qwen3_provider.py tests/unit/test_llama_cpp_provider.py
+  ```
+
+  The remaining failure is
+  `test_phase5_security.py::test_denied_resource_is_audited_before_adapter_execution`.
+  Its first assertion expects `support_user` to read `customer_graph`, while
+  the unchanged fraud policy correctly denies Support access. This conflicts
+  with the required Support restrictions and was not changed.
+- An earlier broad backend/API command collected 109 tests and had **8
+  failures** in existing `/api/v1/agent/run` tests that expect a `get_agent`
+  test override to drive that legacy route; the route instead executed the
+  real agent. The failures concern the unchanged legacy endpoint, not
+  `/api/v1/fraud/investigate`. The exact command was:
+
+  ```powershell
+  & 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest tests/unit/test_model_gateway_response_validation.py tests/unit/test_response_generation_validation.py tests/unit/test_structured_planning.py tests/unit/test_api.py tests/unit/test_fraud_rag.py
+  ```
+
+  The focused Phase 3 fraud API tests above pass.
+- Frontend tests (result: **6 passed**):
+
+  ```powershell
+  node --experimental-strip-types --test tests/errorPresentation.test.mjs
+  ```
+
+- Frontend production build (result: **passed**, TypeScript build and Vite
+  production bundle):
+
+  ```powershell
+  npm run build
+  ```
+
+- Pylance diagnostics on changed Python and frontend source/test files:
+  **no errors found**. `git diff --check`: **passed**.
+- Pytest emitted existing UTC `datetime.utcnow()` deprecation warnings.
+
+Not executed, limitations, and deferred work
+--------------------------------------------
+- No live model inference, browser automation, or deployed backend validation
+  was performed. Provider failure and output cases were exercised with
+  deterministic test doubles and the existing provider unit tests.
+- No timeout mechanism was added because the current provider contract does
+  not expose a timeout setting. Exceptions from provider generation map to
+  `provider_unavailable`; actual timeout behavior remains provider/runtime
+  dependent.
+- Structured JSON truncation is rejected by parsing. Natural-language
+  truncation cannot be reliably identified without provider finish-reason or
+  equivalent metadata; no speculative heuristic was added.
+- The pre-existing modification to `frontend/tsconfig.app.tsbuildinfo` was
+  preserved. No dependencies were installed and no commit or push was made.

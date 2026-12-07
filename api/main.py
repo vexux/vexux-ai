@@ -1208,7 +1208,12 @@ def investigate_fraud(
                 "Support access is limited to fraud policies and investigation "
                 "procedures. Customer-specific requests are not available."
                 if is_support
-                else "This interface supports fraud investigation and fraud-policy questions."
+                else (
+                    "This interface supports fraud investigations, customer "
+                    "activity and suspicious transaction analysis, alerts and "
+                    "connected-entity evidence, risk assessments, and fraud "
+                    "investigation policies."
+                )
             )
         elif classification.intent == "customer_investigation":
             message = "A customer ID is required for this investigation request."
@@ -1257,22 +1262,26 @@ def investigate_fraud(
     ))
     try:
         real_agent = get_real_agent()
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "api.fraud.composition_error",
             extra={"request_id": request_id, "session_id": session_id},
         )
-        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "configuration"}))
-        message = "The investigation service is not fully configured. Contact support."
+        category = getattr(exc, "code", None)
+        if not isinstance(category, str) or category not in _FAILURE_MESSAGES:
+            category = "configuration"
+        message = _FAILURE_MESSAGES[category]
+        retryable = _retryable_for_failure(category)
+        emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": category}))
         return FraudInvestigationResponse(
             request_id=request_id,
             session_id=session_id,
             user_id=actor,
             success=False,
             error=message,
-            failure=_failure_contract(request_id, "configuration", message, False),
+            failure=_failure_contract(request_id, category, message, retryable),
             trace=_serialize_trace(request_id),
-            metadata={"failure_category": "configuration", "authoritative": True, "retryable": False},
+            metadata={"failure_category": category, "authoritative": True, "retryable": retryable},
         )
     if (
         not customer_ids
@@ -1649,6 +1658,7 @@ def investigate_fraud(
             if response_success
             else "failed"
         )
+        rag_references_safe = response_success and not request_partial
         agent_failure_category = (
             response.metadata.get("failure_category")
             if isinstance(response.metadata, dict)
@@ -1731,6 +1741,7 @@ def investigate_fraud(
                     if failure is not None
                     else {}
                 ),
+                "rag_references_safe": rag_references_safe,
                 **(
                     {"structured_result": redact_sensitive_data(structured_payload)}
                     if structured_payload is not None
@@ -1742,8 +1753,16 @@ def investigate_fraud(
                     else {}
                 ),
             },
-            rag_references=rag_references,
-            rag_retrieval=rag_retrieval,
+            rag_references=rag_references if rag_references_safe else [],
+            rag_retrieval={
+                **rag_retrieval,
+                "references": (
+                    rag_retrieval["references"] if rag_references_safe else []
+                ),
+                "returned_count": (
+                    rag_retrieval["returned_count"] if rag_references_safe else 0
+                ),
+            },
             trace=_serialize_agent_observations(observations),
             error=(
                 "The request was partially fulfilled; unsupported or unresolved identifiers are listed in metadata or the structured result."
@@ -1996,6 +2015,7 @@ def investigate_fraud(
     if failure is not None:
         metadata["failure_category"] = failure_category
         metadata["retryable"] = failure["retryable"]
+    metadata["rag_references_safe"] = response.success
     metadata.pop("response_error", None)
     emit_audit(make_event(
         "request_completed",

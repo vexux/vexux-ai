@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  canRenderRagReferences,
   canRenderInvestigation,
   getFailureHeading,
   getResponseMessage,
@@ -60,6 +61,32 @@ test('partial investigation responses retain their report and domain explanation
   assert.equal(canRenderInvestigation(result), true)
   assert.equal(getFailureHeading(result), 'Partial results')
   assert.equal(getResponseMessage(result), result.error)
+})
+
+test('completed deterministic evidence remains visible when narrative generation fails', () => {
+  const result = response({
+    failure: {
+      category: 'response_generation_failed',
+      request_id: 'request-1',
+      message: 'A response could not be generated from the available evidence. Please try again.',
+      retryable: true,
+    },
+    investigation: {
+      deterministic_assessment: true,
+      summary: { status: 'complete' },
+    },
+  })
+
+  assert.equal(canRenderInvestigation(result), true)
+  assert.equal(canRenderRagReferences(result), false)
+})
+
+test('RAG references require an explicit safe-display contract', () => {
+  assert.equal(canRenderRagReferences(response()), false)
+  assert.equal(
+    canRenderRagReferences(response({ metadata: { rag_references_safe: true } })),
+    true,
+  )
 })
 
 test('unstructured failures use a safe generic message instead of raw details', () => {
