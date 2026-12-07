@@ -27,6 +27,32 @@ an individual investigation's status. Customer routing accepts only the
 supported `C####` customer identifier convention; other entity identifiers are
 reported as unsupported and are not treated as customers.
 
+### Frontend failure presentation
+
+The fraud investigation response may include the structured `failure` contract:
+`category`, `request_id`, safe `message`, and `retryable`. The frontend maps
+categories to neutral guidance (`unsupported_query`, `clarification_required`),
+actionable information (`missing_customer`), a warning (`authorization`), or
+an error (provider, infrastructure, generation, and internal failures).
+Partial outcomes use an amber informational presentation and retain available
+investigation evidence.
+
+Structured failure text is shown only when it exactly matches a known safe
+message for that category; otherwise the frontend uses its category fallback.
+Raw `error` strings, exception details, and stack traces are not used as
+user-facing fallback text. Unknown categories receive a generic safe error.
+Investigation RAG references are rendered only when
+`metadata.rag_references_safe` is explicitly `true`.
+
+The frontend treats network failures separately from HTTP responses. HTTP 401
+and 403 responses are presented as authorization failures; other 4xx responses
+receive a safe request-correction message, and 5xx responses receive a safe
+service-error message. A well-formed structured backend failure is retained
+when present, but its message is still checked against the frontend safe-message
+list. Malformed JSON or an unexpected successful response shape is reported as
+an unexpected service response. Arbitrary HTTP response bodies are never
+displayed.
+
 Protected API routes require trusted ASGI authentication middleware to populate
 `scope["user"]` and `scope["auth"]`. The explicit local demo middleware supplies
 this identity only when `VEXUX_AUTH_MODE=demo` is enabled in a local

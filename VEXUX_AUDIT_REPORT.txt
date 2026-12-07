@@ -4353,3 +4353,58 @@ Phase 3 cleanup: security and legacy API regression tests
 - Remaining limitations are unchanged: no live inference, browser run, or
   deployed backend test was performed; no dependency installation, commit, or
   push was made.
+
+Vexux AI: Phase 4 - Frontend Error Handling and Graceful User Experience
+------------------------------------------------------------------------
+- Root causes confirmed from source:
+  - The frontend used generic error handling for non-2xx responses, and some
+    status failures could be presented as connection failures.
+  - Structured failure messages were not consistently restricted to known,
+    category-specific safe text.
+  - Malformed successful responses could reach the chat without being
+    distinguished from valid investigation results.
+  - Chat failure styling did not distinguish ordinary guidance, authorization,
+    partial evidence, and actual service/generation failures.
+- Files changed:
+  - `frontend/src/api.ts`: typed network/HTTP/malformed error handling; valid
+    structured failures retain their category and request ID, while only
+    category-allowlisted text is retained. Raw bodies and exception details
+    are not copied into the user-facing response. Fraud success payload shape
+    is validated before it can be returned as success.
+  - `frontend/src/errorPresentation.ts`: added category-aware neutral, info,
+    warning, and error presentation with safe category fallbacks; partial
+    results and deterministic assessment details remain visible, and RAG
+    references require `metadata.rag_references_safe === true`.
+  - `frontend/src/components/ChatWorkspace.tsx`: renders category presentation
+    with semantic status/alert roles and exposes request IDs for error
+    troubleshooting.
+  - `frontend/tests/errorPresentation.test.mjs` and
+    `frontend/tests/apiErrorHandling.test.mjs`: added presentation and API
+    error handling coverage.
+  - `docs/CONTRACTS.md`: documented category presentation, structured failure
+    safety, HTTP/network distinctions, and fallback behavior.
+- No authorization policy, deterministic query classifier, model provider,
+  backend response contract, or fraud scoring code was changed. No retry or
+  alternate provider behavior was introduced. React component tests were not
+  added because the frontend test setup has no component-testing dependencies;
+  no packages were installed.
+- Verification actually executed:
+  - From `frontend`:
+    `node --experimental-strip-types --test tests/errorPresentation.test.mjs tests/apiErrorHandling.test.mjs tests/conversationState.test.cjs tests/investigationPresentation.test.mjs`
+    Result: **42 passed, 0 failed**.
+  - From `frontend`:
+    `npm run build`
+    Result: **passed** (`tsc -b` and Vite production build; 2,148 modules
+    transformed).
+  - From repository root:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest -q tests/unit/test_api.py tests/unit/test_response_generation_validation.py tests/unit/test_phase5_security.py`
+    Result: **57 passed**; 463 existing `datetime.utcnow()` deprecation
+    warnings.
+  - `git diff --check` completed without whitespace errors.
+- Not executed: browser or screen-reader validation, live backend/model
+  inference, deployed-service testing, or component-level React rendering.
+  No dependencies were installed and no commit or push was made.
+- Assessment: Phase 4's requested frontend error presentation, safe API
+  failure handling, documentation, focused frontend tests, production build,
+  and relevant backend contract regression checks are complete. Visual/browser
+  behavior remains unverified.

@@ -7,9 +7,8 @@ import { useAuth } from '../auth'
 import {
   canRenderRagReferences,
   canRenderInvestigation,
-  getFailureHeading,
+  getResponsePresentation,
   getResponseMessage,
-  isPartialResponse,
 } from '../errorPresentation'
 import InvestigationReport from './InvestigationReport'
 
@@ -99,14 +98,27 @@ export default function ChatWorkspace() {
             </div>
           )}
           <div className="space-y-5">
-            {messages.map((message) => (
+            {messages.map((message) => {
+              const presentation = message.response?.success === false
+                ? getResponsePresentation(message.response)
+                : undefined
+              const presentationClass = presentation?.variant === 'error'
+                ? 'border-rose-200 bg-rose-50 text-rose-800'
+                : presentation?.variant === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : presentation?.variant === 'info'
+                    ? 'border-blue-200 bg-blue-50 text-blue-900'
+                    : presentation?.variant === 'neutral'
+                      ? 'border-slate-200 bg-slate-100 text-slate-700'
+                      : 'border-slate-200 bg-white text-slate-700'
+              return (
               <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 {message.role === 'user' ? (
                   <div className="max-w-[80%] rounded-2xl rounded-br-md bg-blue-600 px-4 py-3 text-sm text-white shadow-sm">{message.text}</div>
                 ) : (
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>{supportMode ? 'Vexux Policy Assistant' : 'Vexux Investigator'}</div>
-                    {message.text && <div role={message.response?.success === false && !isPartialResponse(message.response) ? 'alert' : 'status'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false && !isPartialResponse(message.response) ? 'border-rose-200 bg-rose-50 text-rose-800' : isPartialResponse(message.response) ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">{getFailureHeading(message.response)}</p>}{message.text}{message.response?.success === false && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
+                    {message.text && <div role={presentation?.role ?? 'status'} aria-live={presentation?.role === 'alert' ? 'assertive' : 'polite'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${presentationClass}`}>{presentation && <p className="mb-1 font-semibold">{presentation.heading}</p>}{message.text}{presentation?.role === 'alert' && message.response?.request_id && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
                     {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
@@ -148,7 +160,7 @@ export default function ChatWorkspace() {
                           <h3 className="text-xs font-bold uppercase text-slate-500">{message.response.success ? 'Knowledge Retrieved · RAG Evidence' : 'Retrieved References · No Answer Generated'}</h3>
                           <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{message.response.rag_retrieval.status.replaceAll('_', ' ')}</span>
                         </div>
-                        {!message.response.success && message.response.rag_retrieval.status === 'retrieved' && <p className="mt-2 text-sm text-amber-800">These references were retrieved as context, but final answer generation failed. They are not a generated answer.</p>}
+                        {!message.response.success && canRenderRagReferences(message.response) && message.response.rag_retrieval.status === 'retrieved' && <p className="mt-2 text-sm text-amber-800">These references were retrieved as context, but final answer generation failed. They are not a generated answer.</p>}
                         {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Policy reference retrieval failed. Please try again.</p>}
                         {message.response.rag_retrieval.status === 'no_results' && <p className="mt-2 text-sm text-slate-500">No sufficiently relevant policy context was returned.</p>}
                         {message.response.rag_retrieval.status === 'not_requested' && <p className="mt-2 text-sm text-slate-500">Policy RAG was not requested for this question.</p>}
@@ -164,7 +176,8 @@ export default function ChatWorkspace() {
                   </div>
                 )}
               </div>
-            ))}
+              )
+            })}
             {executing && <div className="flex items-center gap-2 text-sm text-slate-500"><LoaderCircle className="h-4 w-4 animate-spin" />Running investigation workflow...</div>}
             <div ref={endRef} />
           </div>

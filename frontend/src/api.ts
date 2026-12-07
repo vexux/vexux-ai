@@ -1,10 +1,75 @@
 import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
 import type { Conversation, ConversationMessage } from './conversationState'
 
-const configuredApiUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
-const baseUrl = import.meta.env.DEV ? '' : configuredApiUrl || 'http://localhost:8000'
+const viteEnv = (import.meta as ImportMeta & {
+  env?: { DEV?: boolean; VITE_API_URL?: string }
+}).env
+const configuredApiUrl = viteEnv?.VITE_API_URL?.replace(/\/$/, '')
+const baseUrl = viteEnv?.DEV ? '' : configuredApiUrl || 'http://localhost:8000'
 let dashboardRequest: Promise<DashboardOverview> | null = null
 let csrfToken: string | null = null
+
+interface StructuredFailure {
+  category: string
+  request_id: string
+  message: string
+  retryable: boolean
+}
+
+const safeStructuredMessages: Record<string, ReadonlySet<string>> = {
+  authorization: new Set([
+    'You are not authorized to access this information.',
+  ]),
+  clarification_required: new Set([
+    'Please clarify the fraud-related request or provide a supported customer ID.',
+    'Please clarify whether you want a full investigation or a specific customer data query.',
+  ]),
+  infrastructure: new Set([
+    'The investigation could not be completed because a required data source is unavailable.',
+  ]),
+  missing_customer: new Set([
+    'A customer ID is required for this investigation request.',
+  ]),
+  not_found: new Set([
+    'The request was not found.',
+  ]),
+  provider_unavailable: new Set([
+    'Response generation is temporarily unavailable. Please try again.',
+  ]),
+  response_generation_failed: new Set([
+    'A response could not be generated from the available evidence. Please try again.',
+  ]),
+  unsupported_query: new Set([
+    'Support access is limited to fraud policies and investigation procedures. Customer-specific requests are not available.',
+    'This interface supports fraud investigations, customer activity and suspicious transaction analysis, alerts and connected-entity evidence, risk assessments, and fraud investigation policies.',
+  ]),
+}
+
+type ApiRequestErrorKind =
+  | 'network_error'
+  | 'authorization'
+  | 'http_client_error'
+  | 'server_error'
+  | 'malformed_response'
+
+export class ApiRequestError extends Error {
+  readonly kind: ApiRequestErrorKind
+  readonly status?: number
+  readonly failure?: StructuredFailure
+  readonly cause?: unknown
+
+  constructor(
+    kind: ApiRequestErrorKind,
+    options: { status?: number; failure?: StructuredFailure; cause?: unknown } = {},
+  ) {
+    super(kind)
+    this.name = 'ApiRequestError'
+    this.kind = kind
+    this.status = options.status
+    this.failure = options.failure
+    this.cause = options.cause
+  }
+}
 
 export interface AuthenticatedUser {
   username: string
@@ -42,30 +107,89 @@ async function request(path: string, init: RequestInit = {}, notifyUnauthorized 
   if (method !== 'GET' && method !== 'HEAD' && csrfToken) {
     headers.set('X-CSRF-Token', csrfToken)
   }
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers,
-    credentials: 'include',
-  })
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: 'include',
+    })
+  } catch (cause) {
+    throw new ApiRequestError('network_error', { cause })
+  }
   if (response.status === 401 && notifyUnauthorized) {
     setCsrfToken(null)
-    window.dispatchEvent(new CustomEvent('vexux:session-expired'))
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vexux:session-expired'))
+    }
   }
   return response
 }
 
-async function checkedJson<T>(response: Response, label: string): Promise<T> {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isStructuredFailure(
+  value: unknown,
+): value is Record<string, unknown> & { failure: StructuredFailure } {
+  if (!isRecord(value)) return false
+  const failure = value.failure
+  if (!isRecord(failure)) return false
+  if (
+    typeof failure.category !== 'string'
+    || !failure.category.trim()
+    || failure.category.length > 80
+    || typeof failure.request_id !== 'string'
+    || !failure.request_id.trim()
+    || failure.request_id.length > 200
+    || typeof failure.message !== 'string'
+    || failure.message.length > 1000
+    || typeof failure.retryable !== 'boolean'
+  ) return false
+  return typeof value.request_id !== 'string'
+    || value.request_id === failure.request_id
+}
+
+function isFraudResponse(value: unknown): value is FraudResponse {
+  if (!isRecord(value)) return false
+  return typeof value.request_id === 'string'
+    && value.request_id.trim().length > 0
+    && typeof value.success === 'boolean'
+    && Array.isArray(value.rag_references)
+    && Array.isArray(value.trace)
+    && isRecord(value.metadata)
+    && (value.failure === undefined || isStructuredFailure(value))
+}
+
+function httpErrorKind(status: number): ApiRequestErrorKind {
+  if (status === 401 || status === 403) return 'authorization'
+  if (status >= 500) return 'server_error'
+  return 'http_client_error'
+}
+
+function safeFailureMessage(category: string, message: string): string {
+  return safeStructuredMessages[category]?.has(message) ? message : ''
+}
+
+async function checkedJson<T>(response: Response, _label: string): Promise<T> {
   if (!response.ok) {
-    let detail = ''
+    let body: unknown
     try {
-      const body = await response.json() as { detail?: unknown }
-      if (typeof body.detail === 'string') detail = `: ${body.detail}`
+      body = await response.json() as unknown
     } catch {
-      // Use the status code when the response is not a JSON error.
+      body = undefined
     }
-    throw new Error(`${label} (${response.status})${detail}`)
+    throw new ApiRequestError(httpErrorKind(response.status), {
+      status: response.status,
+      failure: isStructuredFailure(body) ? body.failure : undefined,
+    })
   }
-  return response.json() as Promise<T>
+  try {
+    return await response.json() as T
+  } catch (cause) {
+    throw new ApiRequestError('malformed_response', { cause })
+  }
 }
 
 export async function getAuthConfiguration(): Promise<AuthConfiguration> {
@@ -103,12 +227,60 @@ export async function logoutDemo(): Promise<void> {
 }
 
 export async function investigate(query: string, sessionId: string) {
-  const response = await request('/api/v1/fraud/investigate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, session_id: sessionId })
-  })
-  return checkedJson<FraudResponse>(response, 'Backend request failed')
+  try {
+    const response = await request('/api/v1/fraud/investigate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, session_id: sessionId })
+    })
+    const body = await checkedJson<unknown>(response, 'Backend request failed')
+    if (!isFraudResponse(body)) {
+      throw new ApiRequestError('malformed_response')
+    }
+    if (body.success) return body
+
+    const category = body.failure?.category
+      ?? (typeof body.metadata.failure_category === 'string'
+        ? body.metadata.failure_category
+        : '')
+    const safeMessage = body.failure
+      ? safeFailureMessage(category, body.failure.message)
+      : ''
+    return {
+      ...body,
+      error: safeMessage,
+      ...(body.failure
+        ? { failure: { ...body.failure, message: safeMessage } }
+        : {}),
+    }
+  } catch (error) {
+    if (!(error instanceof ApiRequestError)) throw error
+    const structuredFailure = error.failure
+    const category = error.kind === 'authorization'
+      ? 'authorization'
+      : structuredFailure?.category ?? error.kind
+    const requestId = structuredFailure?.request_id ?? 'unavailable'
+    const safeMessage = structuredFailure
+      ? safeFailureMessage(category, structuredFailure.message)
+      : ''
+    return {
+      request_id: requestId,
+      session_id: sessionId,
+      user_id: '',
+      success: false,
+      rag_references: [],
+      trace: [],
+      error: safeMessage,
+      failure: {
+        category,
+        request_id: requestId,
+        message: safeMessage,
+        retryable: structuredFailure?.retryable
+          ?? (error.kind === 'network_error' || error.kind === 'server_error'),
+      },
+      metadata: { failure_category: category },
+    } satisfies FraudResponse
+  }
 }
 
 export async function getConversations(): Promise<Conversation[]> {
