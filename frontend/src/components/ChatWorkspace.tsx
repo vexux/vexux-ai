@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Send, Wifi, WifiOff } from 'lucide-react'
-import { checkHealth, investigate } from '../api'
+import { ApiRequestError, checkHealth, investigate } from '../api'
 import type { FraudResponse } from '../types'
 import { useConversations } from '../conversations'
 import { useAuth } from '../auth'
@@ -64,10 +64,13 @@ export default function ChatWorkspace() {
         response,
       })
     } catch (error) {
+      const errorMessage = error instanceof ApiRequestError && error.kind === 'network_error'
+        ? 'The service could not be reached. Please check the connection and try again.'
+        : 'The application encountered an unexpected problem. Please try again.'
       await appendMessage(requestConversationId, {
         id: crypto.randomUUID(),
         role: 'assistant',
-        text: 'The service could not be reached. Please check the connection and try again.',
+        text: errorMessage,
       })
     } finally {
       setPendingConversations((current) => {

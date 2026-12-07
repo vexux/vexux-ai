@@ -4408,3 +4408,44 @@ Vexux AI: Phase 4 - Frontend Error Handling and Graceful User Experience
   failure handling, documentation, focused frontend tests, production build,
   and relevant backend contract regression checks are complete. Visual/browser
   behavior remains unverified.
+
+Phase 4 final review and closure fixes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+- Follow-up files modified:
+  - `frontend/src/components/ChatWorkspace.tsx`
+  - `frontend/tests/apiErrorHandling.test.mjs`
+  - `VEXUX_AUDIT_REPORT.txt`
+- The `ChatWorkspace` outer catch now uses the connection-specific message only
+  for `ApiRequestError` with kind `network_error`. Unexpected application
+  failures receive a separate generic safe message; raw exception text is not
+  rendered. Structured API failures continue through `investigate()` and
+  `getResponseMessage()` as before.
+- API-client tests cover HTTP 403 authorization, HTTP 500, network failures,
+  malformed JSON, malformed fraud response contracts, allowlisted structured
+  messages, and exclusion of raw response bodies and exception details.
+- Verification actually executed:
+  - From `frontend`:
+    `node --experimental-strip-types --test tests/*.test.mjs tests/*.test.cjs`
+    Result: **42 passed, 0 failed**.
+  - From `frontend`:
+    `npm run build`
+    Result: **passed** (`tsc -b` and Vite production build; 2,148 modules
+    transformed).
+  - From repository root:
+    `& 'C:\Users\varpundl\Documents\NatWest Training\vexux-ai\.venv\Scripts\python.exe' -m pytest -q tests/unit/test_api.py tests/unit/test_response_generation_validation.py tests/unit/test_phase5_security.py`
+    Result: **57 passed**; 463 existing `datetime.utcnow()` deprecation
+    warnings.
+  - `git diff --check` completed without whitespace errors.
+- Browser verification: **not completed**. `frontend/package.json` defines no
+  browser/E2E test command or Playwright/Cypress dependency. An interactive
+  smoke-test attempt with mocked API routes did not complete local page
+  navigation, so no UI scenario is claimed as browser-verified. No live
+  backend session was available for these flows.
+- Remaining limitations: no browser assertions, live fraud investigation, or
+  deployed-service verification. The existing Llama-provider audit history
+  and all earlier report sections were retained without alteration.
+- Closure assessment: the Phase 4 implementation and requested code/test
+  follow-up are complete, with all runnable frontend and focused backend
+  checks passing. Browser-only behavior remains unverified for the reasons
+  above; no authorization, deterministic classification, or Phase 5 work was
+  changed.

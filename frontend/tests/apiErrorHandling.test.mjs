@@ -179,12 +179,21 @@ test('malformed success JSON is reported as an unexpected response', async () =>
   )
 })
 
-test('unexpected success payload shapes do not become successful answers', async () => {
+test('malformed fraud response contracts are rejected without exposing body details', async () => {
   await withFetch(
-    async () => apiResponse(200, { success: true, output: 'unvalidated' }),
+    async () => apiResponse(200, {
+      request_id: 'request-1',
+      success: true,
+      output: 'unvalidated private response body',
+      error: 'private server exception details',
+      rag_references: [],
+      metadata: {},
+    }),
     (result) => {
       assert.equal(result.success, false)
       assert.equal(result.failure.category, 'malformed_response')
+      assert.equal(getResponseMessage(result), 'The service returned an unexpected response. Please try again.')
+      assert.doesNotMatch(JSON.stringify(result), /private response body|private server exception/)
     },
   )
 })
