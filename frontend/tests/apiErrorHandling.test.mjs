@@ -157,6 +157,46 @@ test('successful HTTP status cannot expose an unsafe structured failure message'
   )
 })
 
+test('HTTP 403 structured detail is mapped to authorization with its request ID', async () => {
+  await withFetch(
+    async () => apiResponse(403, {
+      detail: structuredFailure(
+        'authorization',
+        'Customer-specific fraud investigations are not available to Support.',
+        'support-request-1',
+      ),
+    }),
+    (result) => {
+      assert.equal(result.success, false)
+      assert.equal(result.failure.category, 'authorization')
+      assert.equal(result.request_id, 'support-request-1')
+      assert.equal(getResponseMessage(result), 'You are not authorized to access this information.')
+    },
+  )
+})
+
+test('valid HTTP 200 payload with a null failure field is accepted', async () => {
+  await withFetch(
+    async () => apiResponse(200, {
+      request_id: 'investigation-request-1',
+      session_id: 'session-1',
+      user_id: 'admin',
+      success: true,
+      output: null,
+      investigation: { summary: { customer_id: 'C1001', status: 'complete' } },
+      rag_references: [],
+      trace: [],
+      failure: null,
+      metadata: { request_status: 'completed' },
+    }),
+    (result) => {
+      assert.equal(result.success, true)
+      assert.equal(result.request_id, 'investigation-request-1')
+      assert.equal(result.investigation.summary.customer_id, 'C1001')
+    },
+  )
+})
+
 test('network connectivity failures are distinct from HTTP failures', async () => {
   await withFetch(
     async () => { throw new TypeError('secret low-level fetch diagnostic') },

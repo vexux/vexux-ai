@@ -459,9 +459,8 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
     )
 
     assert response.status_code == 403
-    assert response.json()["detail"] == (
-        "Support cannot access customer-specific fraud evidence."
-    )
+    assert response.json()["detail"]["failure"]["category"] == "authorization"
+    assert response.json()["detail"]["failure"]["request_id"] == response.json()["detail"]["request_id"]
     assert agent_calls == []
     assert sqlite_calls == []
 
@@ -471,9 +470,8 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
         json={"query": "Show transactions for customer C1001"},
     )
     assert fraud_response.status_code == 403
-    assert fraud_response.json()["detail"] == (
-        "Support cannot access customer-specific fraud evidence."
-    )
+    assert fraud_response.json()["detail"]["failure"]["category"] == "authorization"
+    assert fraud_response.json()["detail"]["failure"]["request_id"] == fraud_response.json()["detail"]["request_id"]
     assert agent_calls == []
     assert sqlite_calls == []
 

@@ -41,6 +41,8 @@ const safeStructuredMessages: Record<string, ReadonlySet<string>> = {
   ]),
   unsupported_query: new Set([
     'Support access is limited to fraud policies and investigation procedures. Customer-specific requests are not available.',
+    'Support access is limited to approved fraud policies and investigation procedures. General knowledge and customer-specific fraud investigations are outside this scope.',
+    'Customer-specific fraud investigations are not available to Support.',
     'This interface supports fraud investigations, customer activity and suspicious transaction analysis, alerts and connected-entity evidence, risk assessments, and fraud investigation policies.',
   ]),
 }
@@ -134,7 +136,8 @@ function isStructuredFailure(
   value: unknown,
 ): value is Record<string, unknown> & { failure: StructuredFailure } {
   if (!isRecord(value)) return false
-  const failure = value.failure
+  const envelope = isRecord(value.detail) ? value.detail : value
+  const failure = envelope.failure
   if (!isRecord(failure)) return false
   if (
     typeof failure.category !== 'string'
@@ -147,8 +150,8 @@ function isStructuredFailure(
     || failure.message.length > 1000
     || typeof failure.retryable !== 'boolean'
   ) return false
-  return typeof value.request_id !== 'string'
-    || value.request_id === failure.request_id
+  return typeof envelope.request_id !== 'string'
+    || envelope.request_id === failure.request_id
 }
 
 function isFraudResponse(value: unknown): value is FraudResponse {
@@ -159,7 +162,7 @@ function isFraudResponse(value: unknown): value is FraudResponse {
     && Array.isArray(value.rag_references)
     && Array.isArray(value.trace)
     && isRecord(value.metadata)
-    && (value.failure === undefined || isStructuredFailure(value))
+    && (value.failure === undefined || value.failure === null || isStructuredFailure(value))
 }
 
 function httpErrorKind(status: number): ApiRequestErrorKind {
@@ -180,9 +183,10 @@ async function checkedJson<T>(response: Response, _label: string): Promise<T> {
     } catch {
       body = undefined
     }
+    const envelope = isRecord(body) && isRecord(body.detail) ? body.detail : body
     throw new ApiRequestError(httpErrorKind(response.status), {
       status: response.status,
-      failure: isStructuredFailure(body) ? body.failure : undefined,
+      failure: isStructuredFailure(envelope) ? envelope.failure : undefined,
     })
   }
   try {

@@ -75,6 +75,7 @@ _FAILURE_MESSAGES = {
     "configuration": "The investigation service is not fully configured. Contact support.",
     "context_window_exceeded": "The request is too large to process safely. Please narrow the question and try again.",
     "infrastructure": "The investigation could not be completed because a required data source is unavailable.",
+    "missing_customer": "A customer ID is required for this investigation request.",
     "internal_error": "The request could not be completed. Please try again.",
     "planning_failed": "The request could not be planned safely. Please try again.",
     "not_found": "The requested customer was not found in the authoritative customer graph.",
@@ -320,12 +321,51 @@ def _conversation_dict(payload: ConversationPayload) -> dict[str, Any]:
 
 
 def _require_support_query_access(
-    principal: AuthenticatedPrincipal, query: str
+    principal: AuthenticatedPrincipal,
+    query: str,
+    *,
+    request_id: str | None = None,
+    session_id: str | None = None,
+    endpoint: str = "fraud_investigate",
 ) -> None:
     if principal.actor_id == "support_user" and is_support_customer_data_request(query):
+        resolved_request_id = request_id or str(uuid.uuid4())
+        message = "Customer-specific fraud investigations are not available to Support."
+        failure = _failure_contract(
+            resolved_request_id,
+            "authorization",
+            message,
+            False,
+        )
+        emit_audit(make_event(
+            "request_completed",
+            request_id=resolved_request_id,
+            session_id=session_id,
+            status="failed",
+            metadata={
+                "endpoint": endpoint,
+                "failure_category": "authorization",
+                "actor_id": principal.actor_id,
+                "sanitized_summary": message,
+            },
+        ))
         raise HTTPException(
             status_code=403,
-            detail="Support cannot access customer-specific fraud evidence.",
+            detail={
+                "request_id": resolved_request_id,
+                "session_id": session_id,
+                "user_id": principal.actor_id,
+                "success": False,
+                "rag_references": [],
+                "trace": [],
+                "error": message,
+                "failure": failure,
+                "metadata": {
+                    "failure_category": "authorization",
+                    "authoritative": True,
+                    "retryable": False,
+                },
+            },
         )
 
 
@@ -687,7 +727,14 @@ def run_agent(
     request: Request,
     principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
 ):
-    _require_support_query_access(principal, payload.query)
+    request_id = str(uuid.uuid4())
+    _require_support_query_access(
+        principal,
+        payload.query,
+        request_id=request_id,
+        session_id=payload.session_id,
+        endpoint="agent",
+    )
     principal.require_customer_access(_extract_customer_ids(payload.query, None))
     agent = get_agent()
     logger.info(
@@ -699,8 +746,7 @@ def run_agent(
         },
     )
 
-    request_id = str(uuid.uuid4())
-    emit_audit(make_event("request_started", request_id=request_id, session_id=payload.session_id, status="started", metadata={"endpoint": "agent"}))
+    emit_audit(make_event("request_started", request_id=request_id, session_id=payload.session_id, status="started", metadata={"endpoint": "agent", "actor_id": principal.actor_id}))
     try:
         run_kwargs = {
             "session_id": _principal_session_id(payload.session_id, principal),
@@ -1079,7 +1125,13 @@ def investigate_fraud(
     actor = principal.actor_id
     customer_ids = _extract_customer_ids(payload.query, payload.customer_id)
     unsupported_ids = extract_unsupported_identifiers(payload.query, payload.customer_id)
-    _require_support_query_access(principal, payload.query)
+    _require_support_query_access(
+        principal,
+        payload.query,
+        request_id=request_id,
+        session_id=execution_session_id or session_id,
+        endpoint="fraud_investigate",
+    )
     principal.require_customer_access(customer_ids)
     session_key = (execution_session_id or session_id, actor)
     previous_turn = _session_customer_ids.get(session_key)
@@ -1204,18 +1256,25 @@ def investigate_fraud(
                 principal.actor_id in {"support", "support_user"}
                 or "fraud:support" in principal.security_context.roles
             )
-            message = (
-                "Support access is limited to fraud policies and investigation "
-                "procedures. Customer-specific requests are not available."
-                if is_support
-                else (
+            if is_support:
+                message = (
+                    "Customer-specific fraud investigations are not available to Support."
+                    if classification.intent in {
+                        "customer_investigation",
+                        "customer_evidence",
+                        "fraud_analysis",
+                    }
+                    else "Support access is limited to approved fraud policies and investigation procedures. General knowledge and customer-specific fraud investigations are outside this scope."
+                )
+            else:
+                message = (
                     "This interface supports fraud investigations, customer "
                     "activity and suspicious transaction analysis, alerts and "
                     "connected-entity evidence, risk assessments, and fraud "
                     "investigation policies."
                 )
-            )
-        elif classification.intent == "customer_investigation":
+        elif classification.intent in {"customer_investigation", "customer_evidence"}:
+            failure_category = "missing_customer"
             message = "A customer ID is required for this investigation request."
         else:
             message = "Please clarify the fraud-related request or provide a supported customer ID."
@@ -1223,10 +1282,12 @@ def investigate_fraud(
             "request_completed",
             request_id=request_id,
             session_id=session_id,
-            status="failed",
+            status="expected",
             metadata={
                 "endpoint": "fraud_investigate",
                 "failure_category": failure_category,
+                "actor_id": actor,
+                "sanitized_summary": message,
                 "query_category": classification.category.value,
                 "query_intent": classification.intent,
             },
@@ -1241,7 +1302,7 @@ def investigate_fraud(
                 request_id,
                 failure_category,
                 message,
-                failure_category == "clarification_required",
+                failure_category in {"clarification_required", "missing_customer"},
             ),
             trace=_serialize_trace(request_id),
             metadata={
@@ -1249,7 +1310,7 @@ def investigate_fraud(
                 "query_category": classification.category.value,
                 "intent": classification.intent,
                 "authoritative": True,
-                "retryable": failure_category == "clarification_required",
+                "retryable": failure_category in {"clarification_required", "missing_customer"},
             },
         )
 

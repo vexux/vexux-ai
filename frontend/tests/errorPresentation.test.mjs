@@ -52,6 +52,17 @@ test('unsupported Support guidance is neutral and role-accurate', () => {
   assert.equal(getResponseMessage(result), result.failure.message)
 })
 
+test('unsupported Support general knowledge has a policy-specific scope explanation', () => {
+  const result = response(
+    'unsupported_query',
+    'Support access is limited to approved fraud policies and investigation procedures. General knowledge and customer-specific fraud investigations are outside this scope.',
+  )
+
+  assert.equal(getResponsePresentation(result).variant, 'neutral')
+  assert.match(getResponseMessage(result), /approved fraud policies and investigation procedures/i)
+  assert.doesNotMatch(getResponseMessage(result), /customer-specific requests are not available/i)
+})
+
 test('clarification is presented as conversational guidance, not an alert', () => {
   const result = response(
     'clarification_required',

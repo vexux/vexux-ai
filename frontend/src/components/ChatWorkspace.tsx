@@ -121,8 +121,8 @@ export default function ChatWorkspace() {
                 ) : (
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>{supportMode ? 'Vexux Policy Assistant' : 'Vexux Investigator'}</div>
-                    {message.text && <div role={presentation?.role ?? 'status'} aria-live={presentation?.role === 'alert' ? 'assertive' : 'polite'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${presentationClass}`}>{presentation && <p className="mb-1 font-semibold">{presentation.heading}</p>}{message.text}{presentation?.role === 'alert' && message.response?.request_id && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
-                    {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
+                    {message.text && <div role={presentation?.role ?? 'status'} aria-live={presentation?.role === 'alert' ? 'assertive' : 'polite'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${presentationClass}`}>{presentation && <p className="mb-1 font-semibold">{presentation.heading}</p>}{message.text}{message.response?.request_id && message.response.request_id !== 'unavailable' && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
+                    {message.response && !message.response.investigation && finalRequestOutcome(message.response) && !['unsupported_query', 'clarification_required', 'missing_customer', 'authorization'].includes(message.response.failure?.category ?? (typeof message.response.metadata.failure_category === 'string' ? message.response.metadata.failure_category : '')) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
                       </p>

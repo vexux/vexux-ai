@@ -208,7 +208,7 @@ def test_execution_failure_is_exposed_without_stack_trace(monkeypatch):
             "How can a person develop a scalable product in Python?",
             "unsupported_query",
         ),
-        ("Investigate this customer", "clarification_required"),
+        ("Investigate this customer", "missing_customer"),
         ("Analyze fraud", "clarification_required"),
     ],
 )
@@ -254,7 +254,7 @@ def test_support_unsupported_query_receives_role_specific_guidance(monkeypatch):
     body = response.json()
     assert response.status_code == 200
     assert body["failure"]["category"] == "unsupported_query"
-    assert "Support access is limited to fraud policies" in body["failure"]["message"]
+    assert "Support access is limited" in body["failure"]["message"]
 
 
 def test_admin_unsupported_query_lists_supported_capabilities(monkeypatch):
@@ -1546,7 +1546,7 @@ def test_missing_customer_id_is_rejected_for_investigation(monkeypatch):
     body = response.json()
     assert body["success"] is False
     assert "customer ID is required" in body["error"]
-    assert body["failure"]["category"] == "clarification_required"
+    assert body["failure"]["category"] == "missing_customer"
     assert body["failure"]["request_id"] == body["request_id"]
     assert body["failure"]["retryable"] is True
 

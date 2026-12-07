@@ -35,8 +35,13 @@ const safeStructuredMessages: Record<string, ReadonlySet<string>> = {
     'Please clarify the fraud-related request or provide a supported customer ID.',
     'Please clarify whether you want a full investigation or a specific customer data query.',
   ]),
+  missing_customer: new Set([
+    'A customer ID is required for this investigation request.',
+  ]),
   unsupported_query: new Set([
     'Support access is limited to fraud policies and investigation procedures. Customer-specific requests are not available.',
+    'Support access is limited to approved fraud policies and investigation procedures. General knowledge and customer-specific fraud investigations are outside this scope.',
+    'Customer-specific fraud investigations are not available to Support.',
     'This interface supports fraud investigations, customer activity and suspicious transaction analysis, alerts and connected-entity evidence, risk assessments, and fraud investigation policies.',
   ]),
 }

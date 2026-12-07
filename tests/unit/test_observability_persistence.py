@@ -74,6 +74,26 @@ def test_store_failure_does_not_break_execution(monkeypatch):
     assert "Unknown capability" in result.error
 
 
+def test_request_completion_persists_actor_category_and_summary(tmp_path):
+    store = SQLiteObservabilityStore(tmp_path / "observability.db")
+    store.persist(
+        "request_completed",
+        request_id="r-expected",
+        session_id="s1",
+        status="expected",
+        metadata={
+            "actor_id": "support_user",
+            "failure_category": "unsupported_query",
+            "sanitized_summary": "Customer-specific fraud investigations are not available to Support.",
+        },
+    )
+
+    row = store.recent(request_id="r-expected")[0]
+    assert row["actor"] == "support_user"
+    assert row["error_category"] == "unsupported_query"
+    assert "Customer-specific" in (row["sanitized_summary"] or "")
+
+
 def test_metrics_aggregation_and_terminal_commands(tmp_path, capsys):
     store = SQLiteObservabilityStore(tmp_path / "observability.db")
     store.persist("request_started", request_id="r1")

@@ -89,12 +89,19 @@ class SQLiteObservabilityStore:
             )
             success = safe.get("success")
             if success is None and status is not None:
-                success = str(status).lower() in {"success", "successful", "completed", "allowed", "succeeded"}
-                if str(status).lower() in {"failed", "failure", "denied", "error"}:
+                normalized_status = str(status).lower()
+                success = normalized_status in {"success", "successful", "completed", "allowed", "succeeded", "partial", "expected"}
+                if normalized_status in {"failed", "failure", "denied", "error"}:
                     success = False
             resource = safe.get("resource") or safe.get("resource_name") or metadata.get("resource")
             capability = safe.get("capability") or metadata.get("capability")
-            summary_value = safe.get("sanitized_summary") or safe.get("error") or safe.get("summary")
+            summary_value = (
+                safe.get("sanitized_summary")
+                or metadata.get("sanitized_summary")
+                or safe.get("error")
+                or safe.get("summary")
+                or metadata.get("summary")
+            )
             row = (
                 safe.get("timestamp") or datetime.now(timezone.utc).isoformat(),
                 safe.get("request_id"),
@@ -108,7 +115,9 @@ class SQLiteObservabilityStore:
                 authorization,
                 None if success is None else int(bool(success)),
                 safe.get("duration_ms"),
-                safe.get("error_category"),
+                safe.get("error_category")
+                or metadata.get("error_category")
+                or metadata.get("failure_category"),
                 self._summary(summary_value),
             )
             with self._lock, self._connect() as connection:

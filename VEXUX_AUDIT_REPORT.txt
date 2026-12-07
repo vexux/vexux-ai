@@ -4528,3 +4528,143 @@ Vexux AI: Phase 5 - Regression Verification and Acceptance
     against the corrected revision and the unavailable browser/optional-
     dependency checks. No dependencies were installed; no commit or push was
     made.
+
+Phase 5 Correction and Stabilization: Root Cause Analysis, API Contract Alignment and Browser Acceptance
+-----------------------------------------------------------------------------------------------------
+- Initial state:
+  - Branch `prod`; worktree was clean before this correction at commit
+    `c78e4b4a032b9490640401497a409370781645b3`
+    (`Completed the locally possible Phase 5 regression work`). No existing
+    user changes were overwritten.
+  - The attachment described live browser defects for a valid C1001 investigation,
+    unsupported and ambiguous queries, Support cross-scope behavior, and
+    observability completion records.
+- Confirmed root causes:
+  1. HTTP 200 / unexpected-response mismatch:
+     - Pydantic serializes an absent/optional failure field as `failure: null`
+       on valid success responses.
+     - `frontend/src/api.ts::isFraudResponse()` accepted `failure === undefined`
+       but rejected `failure === null`, even though null is the normal serialized
+       success-envelope shape. This caused an otherwise valid C1001 investigation
+       response to enter `malformed_response` and display “Unexpected service
+       response.”
+     - The backend contract and C1001 workflow response were valid; the runtime
+       frontend validator was the incorrect layer.
+  2. Support cross-scope handling:
+     - `POST /api/v1/fraud/investigate` returned HTTP 403 with a plain
+       FastAPI `detail` string. The frontend HTTP handler converted 403 safely
+       to authorization, but the failure envelope did not carry the canonical
+       request ID/failure structure and was not consistently structured.
+     - The legacy and fraud endpoints now emit a structured authorization
+       envelope with `request_id`, `failure.category`, safe message, and
+       retryability while preserving HTTP 403.
+  3. Missing-customer behavior:
+     - The route classified `Check this customer for suspicious activity.` as
+       deterministic customer evidence/clarification, but returned a generic
+       clarification category. It is now normalized to `missing_customer` for
+       customer investigation/evidence requests that lack an identifier.
+  4. Support general knowledge wording:
+     - General Support scope responses reused the customer-specific Support
+       message. The route now gives general questions a dedicated policy-only
+       scope explanation.
+  5. Support policy false denial:
+     - `is_support_customer_data_request()` matched a broad “the transaction”
+       phrase from a policy procedure. The direct-customer-reference regex was
+       refined so procedure language such as “the transaction-monitoring
+       procedure” is not mistaken for a request to inspect a customer's records.
+  6. Misleading expected outcomes:
+     - Scope/clarification completions were emitted with `status="failed"` and
+       the UI derived a `Request outcome: FAILED` label from in-response trace
+       events. Expected outcomes now use `status="expected"` where appropriate,
+       and ChatWorkspace does not display FAILED for unsupported, clarification,
+       missing-customer, or authorization outcomes.
+  7. Observability completion records:
+     - Request completion persistence read `safe.error_category` but did not
+       fall back to `metadata.failure_category` or `metadata.error_category`.
+       It also did not consistently read actor or sanitized-summary metadata.
+       SQLite persistence now extracts actor, failure category, and safe summary
+       from normalized metadata. The route supplies actor/sanitized summary on
+       expected outcomes and Support denial events.
+- Files changed:
+  - `frontend/src/api.ts`: accepts `failure: null` on valid success envelopes;
+    unwraps structured HTTP 403 `detail` envelopes; preserves request IDs and
+    allowlisted safe messages.
+  - `frontend/src/errorPresentation.ts`: missing-customer and updated Support
+    scope messages are category-specific and safe.
+  - `frontend/src/components/ChatWorkspace.tsx`: request IDs are shown for
+    structured responses; expected scope/clarification/authorization outcomes
+    do not show FAILED labels.
+  - `api/main.py`: structured Support denial envelopes, missing-customer
+    normalization, role-specific Support scope wording, expected completion
+    status, actor/category/safe-summary metadata.
+  - `apps/fraud/policy.py`: narrowed direct Support customer-reference matching
+    so policy procedures remain supported.
+  - `core/observability_store.py`: completion persistence now resolves actor,
+    failure category, and sanitized summary from normalized fields/metadata.
+  - `frontend/tests/apiErrorHandling.test.mjs`,
+    `frontend/tests/errorPresentation.test.mjs`, `tests/unit/test_api.py`,
+    `tests/unit/test_demo_auth.py`, `tests/unit/test_policy.py`, and
+    `tests/unit/test_observability_persistence.py`: regression coverage added.
+- Authorization and classification safeguards:
+  - No authorization policy, role scope, deterministic fraud scoring, model
+    provider selection, or classification architecture was weakened or replaced.
+  - Support cross-scope and protected-resource execution remain denied before
+    protected adapters run.
+- Tests actually executed:
+  - Frontend: `node --experimental-strip-types --test tests/*.test.mjs tests/*.test.cjs`
+    → **45 passed, 0 failed**.
+  - Frontend build: `npm run build` → **passed**; TypeScript and Vite completed,
+    2,148 modules transformed.
+  - Focused backend:
+    `python -m pytest -q tests/unit/test_api.py tests/unit/test_demo_auth.py tests/unit/test_observability_persistence.py tests/unit/test_fraud_query_classifier.py tests/unit/test_policy.py`
+    → **129 passed, 0 failed** with 472 existing datetime warnings.
+  - Complete locally available backend suite:
+    `python -m pytest --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py -k 'not test_dotenv_mistral_configuration_selects_mistral_provider'`
+    → **671 passed, 1 skipped, 1 deselected**. The omitted modules require
+    unavailable optional `mistralai` and `datasets` packages; no dependencies
+    were installed.
+  - Deterministic evaluation: `python -m evaluation` → **44/44 passed**.
+  - `git diff --check` → passed.
+- Browser verification actually performed:
+  - Admin valid C1001 investigation: **PASS** — HTTP 200, HIGH-risk investigation
+    report rendered, deterministic findings and data-source availability remained
+    visible.
+  - Admin unsupported Python question: **PASS** — neutral scope guidance,
+    request ID displayed, and no FAILED outcome shown.
+  - Admin missing-customer query: **PASS** — “Customer ID needed” informational
+    presentation with request ID and no FAILED outcome.
+  - Support cross-scope investigation: **PASS** — HTTP 403/authorization warning,
+    request ID displayed, and connection/network wording was not used.
+  - Support general knowledge: **PASS** — neutral Support scope response with
+    corrected policy-only/general-knowledge wording and request ID.
+  - Support policy procedure: **PASS** — after the policy-helper correction,
+    an open-high-severity transaction-monitoring procedure query returned a
+    successful policy/RAG response. The browser also verified RAG references
+    were displayed for the successful policy response.
+  - Browser verification used the integrated browser against isolated local
+    backend/frontend ports. No deployed service or external browser environment
+    was used.
+- CI results:
+  - GitHub Actions run `47814938239` for committed revision
+    `c78e4b4a032b9490640401497a409370781645b3` **passed** (success; pytest and
+    evaluation completed).
+  - The user-requested correction changes above are uncommitted, so no new CI
+    run was triggered for the corrected working-tree revision. The c78 run does
+    not validate these uncommitted corrections.
+- Remaining limitations:
+  - Live model behavior outside fake/synthetic providers was not validated.
+  - Full package collection remains unavailable for two optional-dependency
+    modules; no dependency installation was performed.
+  - A corrected revision has not yet been committed or pushed, so remote CI and
+    deployed acceptance remain to be established for that revision.
+- Branch, commit, and push status:
+  - Branch: `prod`.
+  - Base inspected: `c78e4b4a032b9490640401497a409370781645b3`.
+  - Changes are uncommitted and no commit or push was made.
+- Final Phase 5 assessment:
+  - **COMPLETE for the implemented and verified scope**, subject to final commit,
+    remote CI on the corrected revision, and any production/deployed validation.
+    The HTTP 200 contract defect, Support 403 presentation, missing-ID
+    presentation, Support scope wording, Support policy false denial, and
+    observability metadata gaps identified in this task have source-backed fixes
+    and runnable test/browser evidence.

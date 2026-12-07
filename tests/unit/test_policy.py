@@ -2,6 +2,7 @@ from agent.execution_manager import ExecutionManager
 from agent.observer import Observer
 from core.contracts.execution import AgentContext, Plan, Task
 from core.policy.default import DefaultPolicy, PolicyDecision
+from apps.fraud.policy import is_support_customer_data_request
 
 
 def test_input_policy_rejects_empty_and_oversized_input():
@@ -40,3 +41,15 @@ def test_execution_denial_is_observable_in_observation_trace():
         "reason": "Denied for test.",
         "authorization_denied": True,
     }
+
+
+def test_support_policy_procedure_is_not_treated_as_customer_data_request():
+    assert is_support_customer_data_request(
+        "What is the transaction-monitoring procedure for open high-severity alerts?"
+    ) is False
+
+
+def test_support_customer_investigation_is_treated_as_customer_data_request():
+    assert is_support_customer_data_request(
+        "Investigate customer C1001 and identify suspicious connected accounts"
+    ) is True

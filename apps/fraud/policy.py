@@ -14,7 +14,8 @@ _SUPPORT_POLICY_INTENT = re.compile(
 )
 _SUPPORT_DIRECT_CUSTOMER_REFERENCE = re.compile(
     r"\b(?:the|this|that|my|their|his|her|last|latest|recent)\s+"
-    r"(?:customer|account|transactions?|alerts?)\b|"
+    r"(?:customer|account)\b|"
+    r"\b(?:my|their|his|her)\s+(?:transactions?|alerts?)\b|"
     r"\b(?:customer|account|transaction|alert)\s+"
     r"(?:id|number|record|details?)\b|"
     r"\b(?:customer|account|transaction|alert)'s\b|"
