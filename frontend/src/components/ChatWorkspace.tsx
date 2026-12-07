@@ -4,6 +4,12 @@ import { checkHealth, investigate } from '../api'
 import type { FraudResponse } from '../types'
 import { useConversations } from '../conversations'
 import { useAuth } from '../auth'
+import {
+  canRenderInvestigation,
+  getFailureHeading,
+  getResponseMessage,
+  isPartialResponse,
+} from '../errorPresentation'
 import InvestigationReport from './InvestigationReport'
 
 function finalRequestOutcome(response: FraudResponse) {
@@ -54,14 +60,14 @@ export default function ChatWorkspace() {
       await appendMessage(requestConversationId, {
         id: crypto.randomUUID(),
         role: 'assistant',
-        text: response.success ? undefined : response.error || 'The investigation could not be completed.',
+        text: response.success ? undefined : getResponseMessage(response),
         response,
       })
     } catch (error) {
       await appendMessage(requestConversationId, {
         id: crypto.randomUUID(),
         role: 'assistant',
-        text: error instanceof Error ? error.message : 'Backend connection failed.',
+        text: 'The service could not be reached. Please check the connection and try again.',
       })
     } finally {
       setPendingConversations((current) => {
@@ -99,13 +105,13 @@ export default function ChatWorkspace() {
                 ) : (
                   <div className="w-full max-w-[920px]">
                     <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>{supportMode ? 'Vexux Policy Assistant' : 'Vexux Investigator'}</div>
-                    {message.text && <div role={message.response?.success === false ? 'alert' : undefined} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">Answer generation failed</p>}{message.text}</div>}
+                    {message.text && <div role={message.response?.success === false && !isPartialResponse(message.response) ? 'alert' : 'status'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${message.response?.success === false && !isPartialResponse(message.response) ? 'border-rose-200 bg-rose-50 text-rose-800' : isPartialResponse(message.response) ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-slate-200 bg-white text-slate-700'}`}>{message.response?.success === false && <p className="mb-1 font-semibold">{getFailureHeading(message.response)}</p>}{message.text}</div>}
                     {message.response && !message.response.investigation && finalRequestOutcome(message.response) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
                         Request outcome: <span className="font-bold uppercase">{finalRequestOutcome(message.response)}</span>
                       </p>
                     )}
-                    {message.response?.aggregate_investigation && (
+                    {message.response?.aggregate_investigation && canRenderInvestigation(message.response) && (
                       <section className="mt-3 space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                         <h2 className="text-lg font-bold text-slate-900">{message.response.aggregate_investigation.narrative.headline}</h2>
                         <p className="text-sm text-slate-600">{message.response.aggregate_investigation.narrative.overview}</p>
@@ -125,7 +131,7 @@ export default function ChatWorkspace() {
                         ))}
                       </section>
                     )}
-                    {message.response?.investigation && (
+                    {message.response?.investigation && canRenderInvestigation(message.response) && (
                       <InvestigationReport
                         report={message.response.investigation}
                         trace={message.response.trace}
@@ -135,14 +141,14 @@ export default function ChatWorkspace() {
                       />
                     )}
                     {message.response?.success && typeof message.response.output === 'string' && <div className="mt-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-sm">{message.response.output}</div>}
-                    {message.response?.rag_retrieval && (
+                    {message.response?.rag_retrieval && canRenderInvestigation(message.response) && (
                       <section className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-xs font-bold uppercase text-slate-500">{message.response.success ? 'Knowledge Retrieved · RAG Evidence' : 'Retrieved References · No Answer Generated'}</h3>
                           <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{message.response.rag_retrieval.status.replaceAll('_', ' ')}</span>
                         </div>
                         {!message.response.success && message.response.rag_retrieval.status === 'retrieved' && <p className="mt-2 text-sm text-amber-800">These references were retrieved as context, but final answer generation failed. They are not a generated answer.</p>}
-                        {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Retrieval failed: {message.response.rag_retrieval.error || 'unknown retrieval error'}.</p>}
+                        {message.response.rag_retrieval.status === 'error' && <p className="mt-2 text-sm text-rose-700">Policy reference retrieval failed. Please try again.</p>}
                         {message.response.rag_retrieval.status === 'no_results' && <p className="mt-2 text-sm text-slate-500">No sufficiently relevant policy context was returned.</p>}
                         {message.response.rag_retrieval.status === 'not_requested' && <p className="mt-2 text-sm text-slate-500">Policy RAG was not requested for this question.</p>}
                         {message.response.rag_retrieval.references.map((reference, index) => (

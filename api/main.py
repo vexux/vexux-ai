@@ -70,6 +70,57 @@ from apps.fraud.query_classifier import (
 logger = logging.getLogger(__name__)
 
 
+_FAILURE_MESSAGES = {
+    "authorization": "You are not authorized to access this information.",
+    "configuration": "The investigation service is not fully configured. Contact support.",
+    "context_window_exceeded": "The request is too large to process safely. Please narrow the question and try again.",
+    "infrastructure": "The investigation could not be completed because a required data source is unavailable.",
+    "internal_error": "The request could not be completed. Please try again.",
+    "planning_failed": "The request could not be planned safely. Please try again.",
+    "not_found": "The requested customer was not found in the authoritative customer graph.",
+    "provider_unavailable": "Response generation is temporarily unavailable. Please try again.",
+    "response_generation_failed": "A response could not be generated from the available evidence. Please try again.",
+    "retrieval_failed": "Policy references could not be retrieved. Please try again.",
+    "workflow_contract": "The investigation workflow returned an invalid result. Please try again.",
+}
+
+_SAFE_FAILURE_CATEGORIES = {
+    "clarification_required",
+    "missing_customer",
+    "unsupported_identifier",
+    "unsupported_query",
+}
+
+
+def _failure_contract(
+    request_id: str,
+    category: str,
+    message: str,
+    retryable: bool,
+) -> dict[str, Any]:
+    """Return a stable, safe failure payload for API clients."""
+    safe_message = _FAILURE_MESSAGES.get(
+        category,
+        message if category in _SAFE_FAILURE_CATEGORIES else _FAILURE_MESSAGES["internal_error"],
+    )
+    return {
+        "category": category,
+        "request_id": request_id,
+        "message": safe_message,
+        "retryable": retryable,
+    }
+
+
+def _retryable_for_failure(category: str, metadata: dict[str, Any] | None = None) -> bool:
+    if metadata is not None and isinstance(metadata.get("retryable"), bool):
+        return metadata["retryable"]
+    return category in {
+        "provider_unavailable",
+        "response_generation_failed",
+        "timeout",
+    }
+
+
 class AgentRunRequest(BaseModel):
     query: str = Field(min_length=1)
     session_id: Optional[str] = None
@@ -155,6 +206,13 @@ class ConversationRenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class APIErrorDetail(BaseModel):
+    category: str
+    request_id: str
+    message: str
+    retryable: bool
+
+
 class FraudInvestigationResponse(BaseModel):
     request_id: str
     session_id: Optional[str] = None
@@ -167,6 +225,7 @@ class FraudInvestigationResponse(BaseModel):
     aggregate_investigation: Optional[dict[str, Any]] = None
     trace: list[dict[str, Any]] = Field(default_factory=list)
     error: Optional[str] = None
+    failure: Optional[APIErrorDetail] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -322,7 +381,30 @@ def _run_agent_as_principal(
         kwargs["request_id"] = request_id
     if "security_context" in parameters or accepts_kwargs:
         kwargs["security_context"] = principal.security_context
-    return agent.run(query, **kwargs)
+    try:
+        return agent.run(query, **kwargs)
+    except (HTTPException, PermissionError):
+        raise
+    except Exception:
+        logger.exception(
+            "api.fraud.agent_execution_error",
+            extra={"request_id": request_id, "session_id": session_id},
+        )
+        category = "infrastructure"
+        message = _FAILURE_MESSAGES[category]
+        return AgentResponse(
+            success=False,
+            output=None,
+            error=message,
+            trace=[],
+            metadata={
+                "request_id": request_id,
+                "session_id": session_id,
+                "user_id": principal.actor_id,
+                "failure_category": category,
+                "retryable": False,
+            },
+        )
 
 
 def _principal_session_id(
@@ -917,12 +999,7 @@ def _rag_contract_from_observations(observations: list[Any]) -> tuple[list[dict[
             if not getattr(observation, "success", False):
                 found_retrieval = True
                 status = "error"
-                error = getattr(observation, "error", None)
-                retrieval_error = (
-                    type(error).__name__
-                    if isinstance(error, BaseException)
-                    else str(error) if error else "retrieval_failed"
-                )
+                retrieval_error = "Policy reference retrieval failed."
             continue
 
         found_retrieval = True
@@ -939,9 +1016,10 @@ def _rag_contract_from_observations(observations: list[Any]) -> tuple[list[dict[
                 "score": result.get("score"),
                 "excerpt": str(excerpt).strip() if isinstance(excerpt, str) else None,
             }))
+        raw_diagnostics = output.get("diagnostics")
         diagnostics.update({
             key: value
-            for key, value in (output.get("diagnostics") or {}).items()
+            for key, value in (raw_diagnostics.items() if isinstance(raw_diagnostics, dict) else [])
             if key in {
                 "candidate_count",
                 "filtered_count",
@@ -967,12 +1045,27 @@ def _rag_contract_from_observations(observations: list[Any]) -> tuple[list[dict[
 
 
 def _serialize_agent_observations(observations: list[Any]) -> list[dict[str, Any]]:
-    return [
-        redact_sensitive_data(
+    serialized = []
+    for item in observations:
+        observation = (
             asdict(item) if hasattr(item, "__dataclass_fields__") else item
         )
-        for item in observations
-    ]
+        if isinstance(observation, dict) and observation.get("success") is False:
+            metadata = observation.get("metadata")
+            category = (
+                metadata.get("failure_category")
+                if isinstance(metadata, dict)
+                else None
+            )
+            observation = {
+                **observation,
+                "error": _FAILURE_MESSAGES.get(
+                    category,
+                    "A processing step could not be completed.",
+                ),
+            }
+        serialized.append(redact_sensitive_data(observation))
+    return serialized
 
 
 @app.post("/api/v1/fraud/investigate", response_model=FraudInvestigationResponse)
@@ -995,11 +1088,40 @@ def investigate_fraud(
         if not customer_ids and previous_turn is not None
         else None
     )
-    classification = classify_query(
-        payload.query,
-        actor,
-        context=conversation_context,
-    )
+    try:
+        classification = classify_query(
+            payload.query,
+            actor,
+            context=conversation_context,
+        )
+    except Exception:
+        logger.exception(
+            "api.fraud.classification_error",
+            extra={"request_id": request_id, "session_id": session_id},
+        )
+        failure = _failure_contract(
+            request_id,
+            "internal_error",
+            "The request could not be classified. Please try again.",
+            False,
+        )
+        emit_audit(make_event(
+            "request_completed",
+            request_id=request_id,
+            session_id=session_id,
+            status="failed",
+            metadata={"endpoint": "fraud_investigate", "failure_category": "internal_error"},
+        ))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=failure["message"],
+            failure=failure,
+            trace=_serialize_trace(request_id),
+            metadata={"failure_category": "internal_error", "retryable": False},
+        )
     is_explicit_follow_up = bool(
         not customer_ids
         and previous_turn is not None
@@ -1053,11 +1175,13 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error=message,
+            failure=_failure_contract(request_id, "unsupported_identifier", message, False),
             trace=_serialize_trace(request_id),
             metadata={
                 "failure_category": "unsupported_identifier",
                 "unsupported_identifiers": unsupported_ids,
                 "authoritative": True,
+                "retryable": False,
             },
         )
 
@@ -1075,13 +1199,21 @@ def investigate_fraud(
             or classification.category is QueryCategory.UNSUPPORTED_QUERY
             else "clarification_required"
         )
-        message = (
-            "This interface supports fraud investigation and fraud-policy questions."
-            if failure_category == "unsupported_query"
-            else "A customer ID is required for this investigation request."
-            if classification.intent == "customer_investigation"
-            else "Please clarify the fraud-related request or provide a supported customer ID."
-        )
+        if failure_category == "unsupported_query":
+            is_support = (
+                principal.actor_id in {"support", "support_user"}
+                or "fraud:support" in principal.security_context.roles
+            )
+            message = (
+                "Support access is limited to fraud policies and investigation "
+                "procedures. Customer-specific requests are not available."
+                if is_support
+                else "This interface supports fraud investigation and fraud-policy questions."
+            )
+        elif classification.intent == "customer_investigation":
+            message = "A customer ID is required for this investigation request."
+        else:
+            message = "Please clarify the fraud-related request or provide a supported customer ID."
         emit_audit(make_event(
             "request_completed",
             request_id=request_id,
@@ -1100,12 +1232,19 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error=message,
+            failure=_failure_contract(
+                request_id,
+                failure_category,
+                message,
+                failure_category == "clarification_required",
+            ),
             trace=_serialize_trace(request_id),
             metadata={
                 "failure_category": failure_category,
                 "query_category": classification.category.value,
                 "intent": classification.intent,
                 "authoritative": True,
+                "retryable": failure_category == "clarification_required",
             },
         )
 
@@ -1118,10 +1257,23 @@ def investigate_fraud(
     ))
     try:
         real_agent = get_real_agent()
-    except Exception as exc:
-        logger.exception("api.fraud.composition_error")
+    except Exception:
+        logger.exception(
+            "api.fraud.composition_error",
+            extra={"request_id": request_id, "session_id": session_id},
+        )
         emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "configuration"}))
-        return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Real fraud composition is unavailable. Initialize the SQLite fraud dataset and configure the Neo4j resources.", trace=_serialize_trace(request_id), metadata={"failure_category": "configuration", "authoritative": True, "retryable": False})
+        message = "The investigation service is not fully configured. Contact support."
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            failure=_failure_contract(request_id, "configuration", message, False),
+            trace=_serialize_trace(request_id),
+            metadata={"failure_category": "configuration", "authoritative": True, "retryable": False},
+        )
     if (
         not customer_ids
         and has_investigation_intent
@@ -1135,34 +1287,90 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error="A customer ID is required for this investigation request.",
+            failure=_failure_contract(
+                request_id,
+                "missing_customer",
+                "A customer ID is required for this investigation request.",
+                True,
+            ),
             trace=_serialize_trace(request_id),
             metadata={"failure_category": "missing_customer", "authoritative": True, "retryable": True},
         )
-    workflow = real_agent.workflow_registry.get("fraud_investigation")
-    planner = getattr(workflow, "plan_query", None)
-    planned = (
-        planner(payload.query, customer_id=payload.customer_id)
-        if callable(planner)
-        else Task(
-            id="task-1",
-            description="Run the explicitly requested investigation",
-            input={
-                "workflow": "fraud_investigation",
-                "query": payload.query,
-                "query_kind": "investigation",
-                "customer_id": customer_id,
-                "customer_ids": customer_ids,
-                "unsupported_entities": unsupported_ids,
-            },
-            metadata={"capability": "workflow", "workflow": "fraud_investigation"},
+    try:
+        workflow = real_agent.workflow_registry.get("fraud_investigation")
+        planner = getattr(workflow, "plan_query", None)
+    except Exception:
+        logger.exception(
+            "api.fraud.workflow_lookup_error",
+            extra={"request_id": request_id, "session_id": session_id},
         )
-        if customer_ids and re.search(
-            r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|risk assessment)\b",
-            payload.query,
-            re.IGNORECASE,
+        category = "workflow_contract"
+        message = _FAILURE_MESSAGES[category]
+        emit_audit(make_event(
+            "request_completed",
+            request_id=request_id,
+            session_id=session_id,
+            status="failed",
+            metadata={"endpoint": "fraud_investigate", "failure_category": category},
+        ))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            failure=_failure_contract(request_id, category, message, False),
+            trace=_serialize_trace(request_id),
+            metadata={"failure_category": category, "retryable": False},
         )
-        else None
-    )
+    try:
+        planned = (
+            planner(payload.query, customer_id=payload.customer_id)
+            if callable(planner)
+            else Task(
+                id="task-1",
+                description="Run the explicitly requested investigation",
+                input={
+                    "workflow": "fraud_investigation",
+                    "query": payload.query,
+                    "query_kind": "investigation",
+                    "customer_id": customer_id,
+                    "customer_ids": customer_ids,
+                    "unsupported_entities": unsupported_ids,
+                },
+                metadata={"capability": "workflow", "workflow": "fraud_investigation"},
+            )
+            if customer_ids and re.search(
+                r"\b(?:investigat(?:e|ion|ing)|suspicious activity|fraud assessment|risk assessment)\b",
+                payload.query,
+                re.IGNORECASE,
+            )
+            else None
+        )
+    except Exception:
+        logger.exception(
+            "api.fraud.planning_error",
+            extra={"request_id": request_id, "session_id": session_id},
+        )
+        category = "planning_failed"
+        message = _FAILURE_MESSAGES[category]
+        emit_audit(make_event(
+            "request_completed",
+            request_id=request_id,
+            session_id=session_id,
+            status="failed",
+            metadata={"endpoint": "fraud_investigate", "failure_category": category},
+        ))
+        return FraudInvestigationResponse(
+            request_id=request_id,
+            session_id=session_id,
+            user_id=actor,
+            success=False,
+            error=message,
+            failure=_failure_contract(request_id, category, message, False),
+            trace=_serialize_trace(request_id),
+            metadata={"failure_category": category, "retryable": False},
+        )
     tasks = (
         planned.tasks
         if isinstance(planned, Plan)
@@ -1197,7 +1405,32 @@ def investigate_fraud(
     ):
         customer_ids = [previous_turn[0]]
         customer_id = previous_turn[0]
-        planned = planner(payload.query, customer_id=customer_id)
+        try:
+            planned = planner(payload.query, customer_id=customer_id)
+        except Exception:
+            logger.exception(
+                "api.fraud.follow_up_planning_error",
+                extra={"request_id": request_id, "session_id": session_id},
+            )
+            category = "planning_failed"
+            message = _FAILURE_MESSAGES[category]
+            emit_audit(make_event(
+                "request_completed",
+                request_id=request_id,
+                session_id=session_id,
+                status="failed",
+                metadata={"endpoint": "fraud_investigate", "failure_category": category},
+            ))
+            return FraudInvestigationResponse(
+                request_id=request_id,
+                session_id=session_id,
+                user_id=actor,
+                success=False,
+                error=message,
+                failure=_failure_contract(request_id, category, message, False),
+                trace=_serialize_trace(request_id),
+                metadata={"failure_category": category, "retryable": False},
+            )
         tasks = (
             planned.tasks
             if isinstance(planned, Plan)
@@ -1235,11 +1468,13 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error=message,
+            failure=_failure_contract(request_id, "unsupported_identifier", message, False),
             trace=_serialize_trace(request_id),
             metadata={
                 "failure_category": "unsupported_identifier",
                 "unsupported_identifiers": unsupported_ids,
                 "authoritative": True,
+                "retryable": False,
             },
         )
 
@@ -1251,11 +1486,18 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error="Please provide a supported customer ID in the C#### format so I can answer this customer-specific request.",
+            failure=_failure_contract(
+                request_id,
+                "clarification_required",
+                "Please provide a supported customer ID in the C#### format so I can answer this customer-specific request.",
+                True,
+            ),
             trace=_serialize_trace(request_id),
             metadata={
                 "failure_category": "clarification_required",
                 "intent": "clarification_required",
                 "authoritative": True,
+                "retryable": True,
             },
         )
 
@@ -1267,11 +1509,18 @@ def investigate_fraud(
             user_id=actor,
             success=False,
             error="Please clarify whether you want a full investigation or a specific customer data query.",
+            failure=_failure_contract(
+                request_id,
+                "clarification_required",
+                "Please clarify whether you want a full investigation or a specific customer data query.",
+                True,
+            ),
             trace=_serialize_trace(request_id),
             metadata={
                 "failure_category": "clarification_required",
                 "intent": "clarification_required",
                 "authoritative": True,
+                "retryable": True,
             },
         )
 
@@ -1400,12 +1649,67 @@ def investigate_fraud(
             if response_success
             else "failed"
         )
+        agent_failure_category = (
+            response.metadata.get("failure_category")
+            if isinstance(response.metadata, dict)
+            else None
+        )
+        response_error_metadata = (
+            response.metadata.get("response_error", {})
+            if isinstance(response.metadata, dict)
+            else {}
+        )
+        response_error_code = (
+            response_error_metadata.get("code")
+            if isinstance(response_error_metadata, dict)
+            else None
+        )
+        if not isinstance(agent_failure_category, str):
+            agent_failure_category = (
+                "authorization"
+                if isinstance(response.metadata, dict)
+                and response.metadata.get("authorization_denied") is True
+                else "workflow_contract"
+                if response_error == "The fraud workflow completed without a structured result."
+                else "context_window_exceeded"
+                if response_error_code == "context_window_exceeded"
+                else response_error_code
+                if isinstance(response_error_code, str) and response_error_code in _FAILURE_MESSAGES
+                else "response_generation_failed"
+                if isinstance(response_error_code, str)
+                else "internal_error"
+            )
+        failure = (
+            _failure_contract(
+                request_id,
+                agent_failure_category,
+                response_error or "",
+                _retryable_for_failure(
+                    agent_failure_category,
+                    response.metadata if isinstance(response.metadata, dict) else None,
+                ),
+            )
+            if not response_success and not request_partial
+            else None
+        )
+        if failure is not None:
+            response_success = False
+        safe_response_metadata = dict(response.metadata or {})
+        safe_response_metadata.pop("response_error", None)
         emit_audit(make_event(
             "request_completed",
             request_id=request_id,
             session_id=session_id,
             status=request_status,
-            metadata={"endpoint": "fraud_investigate", "intent": intent},
+            metadata={
+                "endpoint": "fraud_investigate",
+                "intent": intent,
+                **(
+                    {"failure_category": agent_failure_category}
+                    if failure is not None
+                    else {}
+                ),
+            },
         ))
         return FraudInvestigationResponse(
             request_id=request_id,
@@ -1415,10 +1719,18 @@ def investigate_fraud(
             output=redact_sensitive_data(response.output),
             investigation=investigation_payload,
             metadata={
-                **redact_sensitive_data(response.metadata or {}),
+                **redact_sensitive_data(safe_response_metadata),
                 "intent": intent,
                 "selected_mode": "agent",
                 "request_status": request_status,
+                **(
+                    {
+                        "failure_category": agent_failure_category,
+                        "retryable": failure["retryable"],
+                    }
+                    if failure is not None
+                    else {}
+                ),
                 **(
                     {"structured_result": redact_sensitive_data(structured_payload)}
                     if structured_payload is not None
@@ -1436,8 +1748,11 @@ def investigate_fraud(
             error=(
                 "The request was partially fulfilled; unsupported or unresolved identifiers are listed in metadata or the structured result."
                 if request_partial
+                else failure["message"]
+                if failure is not None
                 else redact_sensitive_data(response_error)
             ),
+            failure=failure,
         )
 
     if len(customer_ids) > 1:
@@ -1461,10 +1776,18 @@ def investigate_fraud(
             )
         except PermissionError as exc:
             emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "authorization"}))
-            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id))
+            message = _FAILURE_MESSAGES["authorization"]
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=message, failure=_failure_contract(request_id, "authorization", message, False), trace=_serialize_trace(request_id), metadata={"failure_category": "authorization", "authoritative": True, "retryable": False})
         except WorkflowExecutionError as exc:
-            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": exc.failure_category}))
-            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id), metadata={"failure_category": exc.failure_category, "authoritative": exc.authoritative, "retryable": exc.retryable})
+            category = exc.failure_category or "infrastructure"
+            message = _failure_contract(
+                request_id,
+                category,
+                str(exc),
+                exc.retryable,
+            )["message"]
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": category}))
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=message, failure=_failure_contract(request_id, category, message, exc.retryable), trace=_serialize_trace(request_id), metadata={"failure_category": category, "authoritative": exc.authoritative, "retryable": exc.retryable})
         if not isinstance(aggregate_result, FraudAggregateInvestigationResult):
             logger.error(
                 "api.fraud.aggregate_contract_mismatch",
@@ -1477,8 +1800,14 @@ def investigate_fraud(
                 user_id=actor,
                 success=False,
                 error="The fraud workflow returned an invalid aggregate investigation result.",
+                failure=_failure_contract(
+                    request_id,
+                    "workflow_contract",
+                    "The fraud workflow returned an invalid aggregate investigation result.",
+                    False,
+                ),
                 trace=_serialize_trace(request_id),
-                metadata={"failure_category": "workflow_contract", "authoritative": True},
+                metadata={"failure_category": "workflow_contract", "authoritative": True, "retryable": False},
             )
         trace_entries = _serialize_trace(request_id)
         entity_results = [
@@ -1536,14 +1865,23 @@ def investigate_fraud(
             )
         except PermissionError as exc:
             emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "authorization"}))
-            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id))
+            message = _FAILURE_MESSAGES["authorization"]
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=message, failure=_failure_contract(request_id, "authorization", message, False), trace=_serialize_trace(request_id), metadata={"failure_category": "authorization", "authoritative": True, "retryable": False})
         except WorkflowExecutionError as exc:
-            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": exc.failure_category}))
-            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=str(exc), trace=_serialize_trace(request_id), metadata={"failure_category": exc.failure_category, "authoritative": exc.authoritative, "retryable": exc.retryable})
+            category = exc.failure_category or "infrastructure"
+            message = _failure_contract(
+                request_id,
+                category,
+                str(exc),
+                exc.retryable,
+            )["message"]
+            emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": category}))
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=message, failure=_failure_contract(request_id, category, message, exc.retryable), trace=_serialize_trace(request_id), metadata={"failure_category": category, "authoritative": exc.authoritative, "retryable": exc.retryable})
         except Exception:
             logger.exception("api.fraud.unhandled_error", extra={"request_id": request_id, "session_id": session_id})
             emit_audit(make_event("request_completed", request_id=request_id, session_id=session_id, status="failed", metadata={"endpoint": "fraud_investigate", "failure_category": "infrastructure"}))
-            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error="Fraud investigation could not be completed because the required fraud data source is unavailable.", trace=_serialize_trace(request_id), metadata={"failure_category": "infrastructure", "authoritative": True, "retryable": False})
+            message = _FAILURE_MESSAGES["infrastructure"]
+            return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=actor, success=False, error=message, failure=_failure_contract(request_id, "infrastructure", message, False), trace=_serialize_trace(request_id), metadata={"failure_category": "infrastructure", "authoritative": True, "retryable": False})
 
         rag_references = []
         rag_retrieval = {
@@ -1621,16 +1959,75 @@ def investigate_fraud(
         request_id=request_id,
         principal=principal,
     )
+    trace = _serialize_agent_observations(response.trace or [])
+    rag_references, rag_retrieval = _rag_contract_from_observations(response.trace or [])
+    metadata = dict(response.metadata or {})
+    response_error_metadata = metadata.get("response_error", {})
+    response_error_code = (
+        response_error_metadata.get("code")
+        if isinstance(response_error_metadata, dict)
+        else None
+    )
+    failure_category = metadata.get("failure_category")
+    if not isinstance(failure_category, str):
+        failure_category = (
+            "authorization"
+            if metadata.get("authorization_denied") is True
+            else "context_window_exceeded"
+            if response_error_code == "context_window_exceeded"
+            else response_error_code
+            if isinstance(response_error_code, str) and response_error_code in _FAILURE_MESSAGES
+            else "response_generation_failed"
+            if isinstance(response_error_code, str)
+            else "retrieval_failed"
+            if rag_retrieval["status"] == "error"
+            else "internal_error"
+        )
+    failure = (
+        _failure_contract(
+            request_id,
+            failure_category,
+            str(response.error or ""),
+            _retryable_for_failure(failure_category, metadata),
+        )
+        if not response.success
+        else None
+    )
+    if failure is not None:
+        metadata["failure_category"] = failure_category
+        metadata["retryable"] = failure["retryable"]
+    metadata.pop("response_error", None)
     emit_audit(make_event(
         "request_completed",
         request_id=request_id,
         session_id=session_id,
         status="completed" if response.success else "failed",
-        metadata={"endpoint": "fraud_investigate"},
+        metadata={
+            "endpoint": "fraud_investigate",
+            **(
+                {"failure_category": failure_category}
+                if failure is not None
+                else {}
+            ),
+        },
     ))
-    trace = _serialize_agent_observations(response.trace or [])
-    rag_references, rag_retrieval = _rag_contract_from_observations(response.trace or [])
-    return FraudInvestigationResponse(request_id=request_id, session_id=session_id, user_id=response.metadata.get("user_id") or actor, success=response.success, output=redact_sensitive_data(response.output), rag_references=rag_references, rag_retrieval=rag_retrieval, trace=trace, error=redact_sensitive_data(response.error), metadata=redact_sensitive_data(response.metadata))
+    return FraudInvestigationResponse(
+        request_id=request_id,
+        session_id=session_id,
+        user_id=metadata.get("user_id") or actor,
+        success=response.success,
+        output=redact_sensitive_data(response.output),
+        rag_references=rag_references if response.success else [],
+        rag_retrieval={
+            **rag_retrieval,
+            "references": rag_retrieval["references"] if response.success else [],
+            "returned_count": rag_retrieval["returned_count"] if response.success else 0,
+        },
+        trace=trace,
+        error=failure["message"] if failure is not None else None,
+        failure=failure,
+        metadata=redact_sensitive_data(metadata),
+    )
 
 
 @app.get("/api/v1/dashboard/overview", response_model=DashboardOverviewResponse)

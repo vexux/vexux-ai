@@ -4080,3 +4080,90 @@ Authorization and deferred work
   query preflight in this phase; integration there is deferred to Phase 2.
 - No frontend error rendering, new permission system, dependencies, or
   persistence changes were introduced. No commit or push was made.
+
+Vexux AI: Phase 2 - Graceful Error Handling and Structured API Responses
+=======================================================================
+Date: 2026-12-07
+
+Root cause and findings
+-----------------------
+- The fraud investigation API returned failure classifications primarily in
+  `metadata.failure_category`; there was no stable top-level failure payload
+  carrying the category, request ID, user-facing message, and retryability.
+- Several execution and workflow exception paths returned exception text
+  directly to clients. Response-generation metadata and failed observation
+  traces could also contain implementation details.
+- The chat workspace displayed every unsuccessful response as an answer
+  generation failure, surfaced raw error text, and could render investigation
+  or RAG evidence from a hard-failed response. Partial investigations also
+  have `success: false`, but are meaningful evidence and must remain visible.
+- Existing authentication, role checks, Support query checks, customer-scope
+  checks, workflow authorization, and deterministic evidence behavior remain
+  authoritative and unchanged.
+
+Changes made
+------------
+- Added a typed optional `failure` response field to
+  `/api/v1/fraud/investigate`, containing `category`, `request_id`, `message`,
+  and `retryable`. Existing `error` and `metadata.failure_category` fields
+  remain for compatibility.
+- Added safe messages for configuration, infrastructure, authorization,
+  workflow-contract, retrieval, model-generation, and context-limit failures.
+  Exception details are logged with request/session correlation IDs and are
+  not copied into user-facing errors or failed observation traces.
+- Added narrow failure boundaries for classifier execution, workflow lookup
+  and planning, real-agent initialization, agent invocation, and direct
+  workflow execution. Permission errors remain authorization failures;
+  `WorkflowExecutionError` category, authoritative state, and retryability
+  are preserved.
+- Kept partial results distinct from hard failures. Partial investigation
+  reports and their explanatory text remain present and are not represented
+  as response-generation failures.
+- Updated the frontend to use structured failure categories/messages,
+  distinguish partial results from hard failures, suppress investigation and
+  RAG evidence on hard-failed responses, and avoid rendering technical
+  retrieval errors. Conversation messages continue to be saved for both
+  failed and partial responses.
+- Added a Support-specific unsupported-query message without changing
+  authorization. No dependencies, authentication framework, or model/data
+  behavior were changed.
+
+Files changed
+-------------
+- `api/main.py`
+- `frontend/src/components/ChatWorkspace.tsx`
+- `frontend/src/types.ts`
+- `frontend/src/errorPresentation.ts` (new)
+- `tests/unit/test_api.py`
+- `frontend/tests/errorPresentation.test.mjs` (new)
+- `VEXUX_AUDIT_REPORT.txt`
+
+Validation
+----------
+- Focused API error-contract tests: **10 passed, 34 deselected**. Coverage
+  includes classifier failures, Support wording, safe infrastructure errors,
+  safe model-provider failures, preserved workflow retryability, and partial
+  aggregate results.
+- Classifier, authorization, conversation-ownership, fraud-workflow, fraud
+  RAG, and policy regression suites: **105 passed**. Pytest reported 376
+  existing UTC deprecation/collection warnings.
+- Frontend error-presentation, conversation-state, and investigation
+  presentation tests: **21 passed**.
+- Frontend production build (`npm run build`): **passed**, including the
+  TypeScript project build.
+- Python compile checks and `git diff --check`: **passed**.
+- Pylance reported no diagnostics in the changed frontend error-presentation
+  module or chat workspace. `api/main.py` had no syntax/type errors; its
+  reported deprecation and unused-symbol warnings were pre-existing.
+- No browser automation or live backend session was run; UI/runtime behavior
+  is verified by automated tests and build only, not by browser verification.
+
+Limitations and deferred work
+-----------------------------
+- The current frontend consumes `/api/v1/fraud/investigate`; this phase
+  standardizes failures on that path. The legacy `/api/v1/agent/run` route
+  remains unchanged because its external consumers are not established.
+- Authentication/authorization HTTP exceptions remain governed by the
+  existing FastAPI security dependencies and HTTP status responses rather
+  than being translated into the fraud endpoint's structured body.
+- No commit or push was made.

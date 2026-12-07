@@ -111,6 +111,12 @@ export interface FraudResponse {
   rag_retrieval?: RAGRetrieval
   trace: Record<string, unknown>[]
   error?: string
+  failure?: {
+    category: string
+    request_id: string
+    message: string
+    retryable: boolean
+  }
   metadata: Record<string, unknown>
 }
 

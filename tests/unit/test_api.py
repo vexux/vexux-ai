@@ -6,7 +6,11 @@ from fastapi.testclient import TestClient
 
 from api.main import app, get_agent, get_real_agent
 import api.main as api_main
-from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from api.security import (
+    AuthenticatedPrincipal,
+    get_authenticated_principal,
+    get_investigator_principal,
+)
 from core.contracts.identity import SecurityContext
 from core.contracts.observation import Observation
 from core.contracts.response import AgentResponse
@@ -227,6 +231,99 @@ def test_query_classifier_prevents_model_routing_for_unsupported_or_ambiguous(
     assert response.status_code == 200
     assert response.json()["success"] is False
     assert response.json()["metadata"]["failure_category"] == failure_category
+    failure = response.json()["failure"]
+    assert failure["category"] == failure_category
+    assert failure["request_id"] == response.json()["request_id"]
+    assert isinstance(failure["message"], str)
+    assert isinstance(failure["retryable"], bool)
+
+
+def test_support_unsupported_query_receives_role_specific_guidance(monkeypatch):
+    def unexpected_agent_initialization():
+        raise AssertionError("Unsupported queries must not initialize the agent.")
+
+    monkeypatch.setattr(api_main, "get_real_agent", unexpected_agent_initialization)
+    app.dependency_overrides[get_investigator_principal] = lambda: _test_principal(
+        "support"
+    )
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "How can I build a scalable product in Python?"},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["failure"]["category"] == "unsupported_query"
+    assert "Support access is limited to fraud policies" in body["failure"]["message"]
+
+
+def test_failed_agent_observation_does_not_expose_technical_error_details():
+    serialized = api_main._serialize_agent_observations([
+        Observation(
+            success=False,
+            error="private database connection and local file path",
+            metadata={"failure_category": "infrastructure"},
+        )
+    ])
+
+    assert serialized[0]["error"] == (
+        "The investigation could not be completed because a required data "
+        "source is unavailable."
+    )
+    assert "private database connection" not in str(serialized)
+
+
+def test_response_generation_failure_is_structured_and_hides_provider_metadata(
+    monkeypatch,
+):
+    from core.contracts.execution import Plan, Task
+
+    class StubWorkflow:
+        def plan_query(self, query, customer_id=None):
+            return Plan(tasks=[
+                Task(
+                    id="policy-retrieval",
+                    description="Retrieve policy guidance",
+                    input={},
+                    metadata={"capability": "retrieval"},
+                )
+            ])
+
+    class StubRegistry:
+        def get(self, name):
+            return StubWorkflow()
+
+    class StubRealAgent:
+        workflow_registry = StubRegistry()
+
+        def run(self, query, **kwargs):
+            return AgentResponse(
+                success=False,
+                error="provider endpoint and model implementation details",
+                metadata={
+                    "response_error": {
+                        "code": "provider_unavailable",
+                        "provider": "internal-provider",
+                    }
+                },
+            )
+
+    monkeypatch.setattr(api_main, "get_real_agent", lambda: StubRealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Explain the fraud investigation policy."},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is False
+    assert body["failure"]["category"] == "provider_unavailable"
+    assert body["failure"]["retryable"] is True
+    assert body["error"] == (
+        "Response generation is temporarily unavailable. Please try again."
+    )
+    assert "response_error" not in body["metadata"]
+    assert "internal-provider" not in response.text
 
 
 def test_session_and_user_id_propagation():
@@ -985,6 +1082,7 @@ def test_actual_workflow_keeps_graph_failure_partial_in_multi_entity_api(monkeyp
     partial = next(item for item in aggregate["entity_results"] if item["summary"]["customer_id"] == "C1002")
     assert body["success"] is False
     assert aggregate["outcome"] == "partial"
+    assert body.get("failure") is None
     assert partial["summary"]["status"] == "partial"
     assert partial["summary"]["risk_assessment"] is None
     assert partial["deterministic_assessment"] is False
@@ -1332,6 +1430,9 @@ def test_missing_customer_id_is_rejected_for_investigation(monkeypatch):
     body = response.json()
     assert body["success"] is False
     assert "customer ID is required" in body["error"]
+    assert body["failure"]["category"] == "clarification_required"
+    assert body["failure"]["request_id"] == body["request_id"]
+    assert body["failure"]["retryable"] is True
 
 
 def test_unknown_customer_is_returned_as_authoritative_not_found(monkeypatch):
@@ -1365,3 +1466,48 @@ def test_unknown_customer_is_returned_as_authoritative_not_found(monkeypatch):
     assert body["success"] is False
     assert "not found" in body["error"]
     assert body["metadata"]["failure_category"] == "not_found"
+    assert body["failure"]["category"] == "not_found"
+    assert body["failure"]["retryable"] is False
+
+
+def test_infrastructure_failure_uses_safe_structured_error_without_losing_retryability(
+    monkeypatch,
+):
+    from core.contracts.workflow import WorkflowExecutionError
+
+    class StubWorkflow:
+        def execute(self, workflow_input, context):
+            raise WorkflowExecutionError(
+                "private database path and connection details",
+                terminal=True,
+                retryable=True,
+                authoritative=True,
+                failure_category="infrastructure",
+            )
+
+    class StubRegistry:
+        def get(self, name):
+            return StubWorkflow()
+
+    class StubRealAgent:
+        workflow_registry = StubRegistry()
+
+    monkeypatch.setattr(api_main, "get_real_agent", lambda: StubRealAgent())
+    response = TestClient(app).post(
+        "/api/v1/fraud/investigate",
+        json={"query": "Investigate C1001", "session_id": "infra-failure"},
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is False
+    assert body["failure"] == {
+        "category": "infrastructure",
+        "request_id": body["request_id"],
+        "message": (
+            "The investigation could not be completed because a required data "
+            "source is unavailable."
+        ),
+        "retryable": True,
+    }
+    assert "private database path" not in response.text
