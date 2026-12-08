@@ -5592,3 +5592,135 @@ Remaining approvals and limitations
 Implementation commit `251fe3e` is on local `prod`. The documentation and this
 report are included in a separate local commit. No changes were pushed to
 `origin`.
+
+
+Vexux-AI Phase 3: Support Cases, Escalations, and Investigator Referrals
+=======================================================================
+Date: 2026-12-08
+Branch: `prod`
+Status: Implemented and locally verified; implementation and audit report
+committed separately on local `prod`; not pushed
+
+Scope and implementation
+------------------------
+- Added a dedicated SQLite Support operations store and service for durable
+  cases, internal notes, activity, assignment, configured escalations, and
+  controlled referrals to Investigators.
+- Support case reads are scoped server-side to the authenticated creator or
+  current assignee. Case payloads reject customer references and do not expose
+  Investigator evidence or notes.
+- Escalation recipients and referral categories must be explicitly configured;
+  no staff identities or business categories are invented. Cross-identity
+  assignment requires the target-specific authorization scopes.
+- Referrals are created only after explicit Support submission and contain the
+  approved referral category, reason, and contextual summary. Support notes
+  are excluded. Referral actions and history are explicit; no investigation
+  is created automatically.
+- Added Support case list/create/detail screens and an Investigator referral
+  queue/action screen. The Investigator UI now loads the authorized referral
+  detail projection so workflow history is displayed; this was corrected
+  after review identified that the list projection did not include history.
+- Added configuration and composition wiring, API contracts, tests, and
+  architecture/setup documentation. No customer lookup, Loan-AI integration,
+  Phase 4, or later workflow was added.
+
+Security boundaries and decisions
+---------------------------------
+- Support case access uses authenticated subject identity, not a caller-
+  supplied actor identifier. Database query filters enforce creator/assignee
+  visibility.
+- Investigator referral endpoints require the Investigator principal and
+  return only explicitly submitted referral fields and the referral lifecycle
+  history. Support case notes and unrelated customer data are not included.
+- Denied operations are returned as safe errors and are audited where the
+  operations store is available. Operational audit records do not make a
+  denied request successful.
+- Real Support/Investigator identities, assignment entitlements, escalation
+  recipients, referral categories, and business approval of System Status
+  access remain configuration/approval decisions. Customer-profile access
+  remains blocked pending its authoritative source and access contract.
+
+Verification actually performed
+-------------------------------
+- Available backend regression suite:
+  `.\.venv\Scripts\python.exe -m pytest -q --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py --deselect=tests/unit/test_config.py::test_dotenv_mistral_configuration_selects_mistral_provider`
+  — **754 passed, 1 skipped, 1 deselected**.
+- Unfiltered backend suite:
+  `.\.venv\Scripts\python.exe -m pytest -q` — collection blocked by missing
+  optional `mistralai` (from `tests/unit/test_mistral_provider.py`) and
+  `datasets` (from `tests/unit/test_training_pipeline.py`). No dependencies
+  were installed.
+- Frontend tests:
+  `node --test frontend/tests/*.test.mjs` — **42 passed, 0 failed**.
+  `node --test frontend/tests/*.test.cjs` — **13 passed, 0 failed**.
+- Frontend production build:
+  `npm --prefix frontend run build` — **passed** (`tsc -b` and Vite bundle).
+- Deterministic evaluation:
+  `.\.venv\Scripts\python.exe -m evaluation` — **44/44 passed**.
+- `git diff --check` and staged-diff whitespace checks — **passed**.
+- Review found that the Investigator referral UI did not request the detail
+  endpoint and therefore could not render referral history. The UI now fetches
+  detail on selection, refreshes the selected detail after actions, and a
+  frontend API test verifies history comes from the protected detail endpoint.
+
+Browser verification (real local application)
+----------------------------------------------
+- Using an already-authenticated local synthetic Support session, the Support
+  dashboard and empty case list loaded from the local application.
+- Created a synthetic browser-verification case, opened its detail, added an
+  internal note, created an escalation to a configured Support recipient, and
+  submitted a referral using a configured category. The detail page showed
+  the resulting activity and pending workflow states; the dashboard reflected
+  the created case/referral activity.
+- Direct browser navigation to `/investigator` and `/dashboard` redirected
+  back to the Support workspace. This verifies the frontend route guard, not
+  the protected API boundary.
+- Investigator-side browser verification, Support conversation create/list/
+  rename/delete, no-corpus chat, direct protected-API denial checks, and
+  cross-subject history checks were **not completed in the browser**. The
+  documented synthetic Admin default and Support default sign-ins both
+  returned HTTP 401; local credential overrides were unavailable and were
+  neither inspected nor disclosed. Backend automated authorization/ownership
+  regressions passed, but they are not browser evidence.
+- The browser test created one synthetic case and associated note/escalation/
+  referral in the local Support operations database. No real customer data was
+  used.
+
+Files changed
+-------------
+- Backend: `api/main.py`, `core/composition.py`, `core/config.py`,
+  `apps/support/operations/__init__.py`,
+  `apps/support/operations/service.py`,
+  `apps/support/operations/store.py`.
+- Frontend: `frontend/src/App.tsx`, `frontend/src/api.ts`,
+  `frontend/src/types.ts`, `frontend/src/components/Sidebar.tsx`,
+  `frontend/src/components/SupportDashboard.tsx`,
+  `frontend/src/components/SupportCases.tsx`,
+  `frontend/src/components/SupportCaseDetail.tsx`,
+  `frontend/src/components/InvestigatorReferrals.tsx`.
+- Tests: `tests/unit/test_config.py`, `tests/unit/test_demo_auth.py`,
+  `tests/unit/test_support_operations.py`,
+  `frontend/tests/apiErrorHandling.test.mjs`.
+- Documentation: `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md`,
+  `docs/SETUP.md`, and this report.
+
+Remaining limitations
+---------------------
+1. The authoritative customer profile source, Support field allowlist,
+   masking rules, and customer-level entitlement policy remain unapproved;
+   customer lookup is not implemented.
+2. No production employee identity integration or real recipient/category
+   configuration was validated. Synthetic identity defaults are not evidence
+   of production authorization.
+3. Investigator browser workflow and direct protected-API browser checks remain
+   unverified because the local configured Admin credential was unavailable.
+   The frontend route redirects alone do not prove API authorization.
+4. The full unfiltered backend suite cannot collect without optional
+   `mistralai` and `datasets` dependencies; the available full suite passed.
+5. Local browser test data remains in the configured operations database.
+   No live service or production deployment was tested.
+
+Implementation commit `f18995e636dd4c1c76e277c515d967cf4873f16a`
+(`feat: add Support case operations and referrals`) is on local `prod`. This
+Phase 3 report is included in a separate local commit. No changes were pushed
+to `origin`.
