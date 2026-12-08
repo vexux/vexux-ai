@@ -4766,3 +4766,138 @@ Vexux AI: Targeted Investigation & Conversational Intelligence Enhancement
     `tests/unit/test_fraud_query_classifier.py`, and
     `tests/unit/test_fraud_workflow.py`. `VEXUX_AUDIT_REPORT.txt` is also
     modified.
+
+
+Phase 0 Discovery: Internal Policy Support Specialist
+====================================================
+Date: 2026-12-08
+Mode: Read-only discovery; no code or documentation implementation.
+
+Executive findings
+------------------
+- SOURCE-CONFIRMED: Existing Support is a constrained policy-chat experience,
+  not a separately isolated Support application or dashboard.
+- SOURCE-CONFIRMED: Demo Support receives both `fraud:support` and
+  `fraud:investigator`. Backend actor mapping gives `fraud:support`
+  precedence, while frontend route selection and the legacy agent route
+  dependency also use `fraud:investigator`. Consequently Support is routed to
+  `/investigator`; this is a role-boundary inconsistency, not evidence that
+  Support can access the fraud dashboard or customer graph.
+- SOURCE-CONFIRMED: Fraud policy and route checks deny known Support customer
+  data requests, workflow/database/customer-graph execution, and dashboard
+  access. Existing customer access restrictions must remain in force.
+- SOURCE-CONFIRMED: No dedicated Support profile/case service or
+  Support-specific conversation permission namespace was found in the
+  inspected Vexux code.
+- RECOMMENDATION: Keep `loan-ai` separate and do not use its model, database,
+  policies, seed data, or authorization as a Vexux Support integration. The
+  inspected loan policy is ICICI-specific and no evidence establishes it or
+  its records as an approved company source.
+
+Evidence and qualifications
+---------------------------
+- Vexux repository: `vexux/vexux-ai`, branch `prod`, HEAD
+  `4a07f73 Targated investigation`; worktree was clean when checked.
+- Reference repository: `vexux/loan-ai`, public `main`, commit
+  `7e624dfb9259641052f4623083ced9cc29d7e492`.
+- These are source-inspection findings only. External identity-provider,
+  deployment, data-owner, and business-policy state were not verified.
+- No source or documentation files were changed, no tests or browser flows
+  were run, and no packages or model weights were installed or downloaded.
+
+Vexux-AI: current Support and data boundaries
+--------------------------------------------
+- SOURCE-CONFIRMED: `api/security.py` builds principals from authenticated
+  ASGI identity and scopes. It maps `fraud:support` to `support_user` before
+  considering `fraud:investigator`; customer access is independently scoped
+  by `fraud:customer:C####` or the privileged global customer scope.
+- SOURCE-CONFIRMED: `api/authentication.py` grants the synthetic Support
+  identity `fraud:investigator`, `fraud:support`, `fraud:status:read`, and
+  generic fraud conversation read/write scopes. It does not define a
+  Support-specific profile or case entitlement.
+- SOURCE-CONFIRMED: `api/main.py` applies Support query restrictions to the
+  legacy Agent and fraud investigation routes. `apps/fraud/policy.py` denies
+  Support workflow and protected fraud resources, and restricts knowledge
+  sources to RAG. The dashboard route requires actor `investigator` and
+  `fraud:dashboard:read`, neither of which the mapped Support principal has.
+- SOURCE-CONFIRMED: `frontend/src/App.tsx` chooses `/investigator` when a user
+  has `fraud:investigator`; `Sidebar.tsx` similarly exposes investigator
+  navigation and conversations based on that scope. No separate Support
+  dashboard route was found in these inspected surfaces.
+- SOURCE-CONFIRMED: Conversation persistence in `api/conversation_store.py`
+  is owner-scoped by authenticated subject, but uses generic
+  `fraud:conversation:read/write` scopes rather than Support-specific scopes.
+- SOURCE-CONFIRMED: The fraud SQLite schema has customer name, risk level,
+  created date, account ID/status/opened date, address city/country, and fraud
+  investigation data. It does not provide contact fields, account type, or a
+  Support case-management model.
+- SOURCE-CONFIRMED: Current fraud knowledge documents describe demonstration
+  guidance and explicitly disclaim official bank policy status. Do not treat
+  them as an approved internal Support policy corpus without confirmation.
+- SOURCE-CONFIRMED TESTS (not executed in this discovery): `test_demo_auth.py`
+  covers policy access with customer-data denial, dashboard denial, and status
+  access for Support; `test_api_security.py` covers customer-scope denial
+  before source reads; `test_phase5_security.py` checks denial auditing before
+  adapter execution. Preserve and extend these negative security assertions.
+
+`loan-ai` reference findings
+----------------------------
+- SOURCE-CONFIRMED: The repository has loan application, eligibility,
+  account-summary, application-list, and policy-inquiry workflows. Its
+  composition uses a local GGUF gateway, SQLite adapter, policy graph, and
+  tool registry.
+- SOURCE-CONFIRMED: The checked-in policy document is titled
+  `ICICI Bank Retail Loan Policy Guidelines`; it uses INR and CIBIL criteria.
+  This does not establish that the policy is current or approved for Vexux or
+  the company.
+- SOURCE-CONFIRMED: `seed_database.py` defines sensitive customer/contact and
+  financial fields, including email, phone, age, employment, income, credit
+  score/KYC, balances, and loan application details. The script drops and
+  recreates tables when run; it must not be pointed at a Vexux or company
+  database.
+- SOURCE-CONFIRMED: The inspected loan RBAC defines `customer` and `admin`,
+  including wildcard admin permissions; no Support role or Support-safe
+  field-level profile contract was found.
+- SOURCE-CONFIRMED: An integration-marked test constructs and runs the real
+  `loan-ai` agent. Its presence does not establish that it passed here or that
+  its model, data, inference quality, policy, or deployment is approved.
+  Inspected workflow tests use mock step handlers.
+- RECOMMENDATION: Treat `loan-ai` as code reference only. If a business-owned
+  profile source is approved later, integrate through its supported,
+  separately authorized interface and an explicitly approved field contract.
+
+Proposed Phase 1 boundaries and sequence
+----------------------------------------
+1. Confirm an authoritative profile/case source, approved and masked fields,
+   Support customer/case entitlement rules, read/write scope, approved policy
+   corpus and owner, and whether Support needs System Status.
+2. Define trusted Support identity claims and a backend contract independent
+   of investigator scopes. Fail closed and authorize before data access.
+3. Implement a read-only Support service against the approved source only,
+   with explicit field projection and audit events for allowed and denied
+   access. Do not route customer-profile lookup through free-form model tools.
+4. Add a separate Support route/dashboard; frontend scope checks are UX only
+   and must not replace backend authorization.
+5. Connect policy Q&A only to approved, current documents with citations;
+   preserve missing/conflicting data as such.
+6. Add tests for missing/wrong scopes, customer/case isolation, field
+   allowlisting, denial-audit-before-read, source failures, policy citations,
+   and regressions proving Support still cannot reach fraud investigation
+   resources. Then run tests and browser verification.
+7. Review production identity, logging/retention, monitoring, and accessibility
+   before enabling beyond synthetic demo mode.
+
+Open decisions and limitations
+------------------------------
+- UNKNOWN: The approved customer-profile and Support-case system, its owner,
+  supported interface, and production availability.
+- UNKNOWN: Exact Support-visible fields, masking/verification rules, and
+  whether entitlements are per customer, queue, case, or broader.
+- UNKNOWN: Whether Support actions are strictly read-only or include case
+  updates, and whether System Status belongs in the Support experience.
+- UNKNOWN: The authoritative policy corpus, update approval process, and
+  citation requirements.
+- UNKNOWN: Which production identity provider will issue Support role and
+  customer/case entitlements.
+- No implementation, test, browser, production identity, source connectivity,
+  or live model validation is claimed by this Phase 0 entry.
