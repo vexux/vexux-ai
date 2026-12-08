@@ -5272,6 +5272,11 @@ Verification commands and outcomes
   https://github.com/vexux/vexux-ai/actions/runs/48028562137. This run predates
   the additional direct-risk-reference regression case in the next correction
   commit.
+- Final follow-up CI run #76 for commit
+  `a6c9c0e39cc57f498d8b30e1f926d3f23611e2c6` completed successfully:
+  dependency installation, the full pytest job, and deterministic evaluation
+  all passed. The optional live Mistral job was skipped. Run URL:
+  https://github.com/vexux/vexux-ai/actions/runs/48029091633.
 - The optional live Mistral test was not run locally.
 
 Files changed by this follow-up
@@ -5291,3 +5296,5 @@ Remaining decisions and limitations
   Loan-AI integration, and all Phase 1B work remain blocked/not started.
 - Follow-up changes are confined to the existing feature branch; no changes
   were made to `prod`. No PR was opened or merged.
+- Final verification was recorded from feature branch commit
+  `a6c9c0e39cc57f498d8b30e1f926d3f23611e2c6`; `prod` remains at `c51d0d1`.
