@@ -5059,16 +5059,23 @@ Recommended Phase 1 sequence
 
 Phase 1A Implementation Review: Support Identity and Authorization Separation
 =============================================================================
-Status: Implemented on a dedicated feature branch; not committed or pushed.
+Status: Implemented and committed on the feature branch; not merged into prod.
 Branch: feature/phase-1a-support-auth-separation
 Base: prod at c51d0d1
+Implementation commit: 3535665478844a6946202e065465a91c22d17783
+GitHub Actions CI run #74: passed
+Run URL: https://github.com/vexux/vexux-ai/actions/runs/48011075895
+Optional live Mistral test: skipped (workflow condition was not enabled)
 
 Scope and implementation
 ------------------------
 - Removed `fraud:investigator` and generic fraud-conversation scopes from the
   synthetic Support identity. Support now receives `fraud:support`,
-  `support:conversation:read`, and `support:conversation:write`; public
-  session role classification consistently reports Support.
+  `fraud:status:read`, `support:conversation:read`, and
+  `support:conversation:write`; public session role classification
+  consistently reports Support. Retention of `fraud:status:read` is
+  intentional for this phase but System Status access still needs business
+  confirmation; it was not removed without approval.
 - Added a dedicated Support principal and made Investigator authorization
   require both the investigator actor and `fraud:investigator`. A Support
   principal cannot pass Investigator-only dependencies, even if a future
@@ -5127,8 +5134,10 @@ Verification actually executed
   `.dict()` deprecations and unused injected parameters/test fixtures); no
   Python syntax errors were reported.
 - `git diff --check`: passed.
-- No browser verification or live/production identity-provider validation was
-  performed.
+- Browser verification was incomplete at the time of this original review;
+  see the dated Phase 1A verification follow-up below for completed local
+  browser scenarios.
+- Live/production identity-provider validation was not performed.
 
 Security coverage and remaining limitations
 --------------------------------------------
@@ -5142,7 +5151,133 @@ Security coverage and remaining limitations
   retrieval boundary are supplied. Production scope issuance and real
   identity-provider claims remain unvalidated. Customer/case access remains
   out of scope and unimplemented.
-- Browser behavior, deployment behavior, and end-to-end testing against a
-  production identity provider remain unverified. Phase 1B and later phases
-  have not been started.
-- No commit or push was made.
+- Deployment behavior and end-to-end testing against a production identity
+  provider remain unverified. Phase 1B and later phases have not been started.
+
+
+Phase 1A Verification Follow-up: Browser and Indirect-Request Review
+====================================================================
+Date: 2026-12-08
+Branch: feature/phase-1a-support-auth-separation
+Base implementation commit: 3535665478844a6946202e065465a91c22d17783
+No merge into `prod`; Phase 1B was not started.
+
+Security review and correction
+------------------------------
+- Focused review of `apps/fraud/policy.py:is_support_customer_data_request()`
+  found indirect-query gaps caused by policy-intent precedence and narrow
+  term/identifier patterns. Examples included “Summarize transaction history”,
+  “Describe account activity”, “Explain the linked case”, “Show payment
+  records”, and separated or hyphenated customer IDs.
+- Tightened the guard to recognize indirect data requests across customer,
+  account, transaction, payment, alert, balance, risk, case, graph, device,
+  record, history, and activity terms; added common display/review/summary
+  actions and accepted `C-1001`/`C 1001`-style identifiers.
+- Preserved explicit general policy/procedure questions that do not refer to
+  particular customer data. No customer retrieval, new data source, Loan-AI
+  integration, or Support access to Investigator APIs was added.
+- Added unit cases for the indirect-query examples and route tests proving
+  denial before agent, real-agent, orchestrator, or database configuration
+  resolution. The shared `FraudPolicy` authorization logic continues to deny
+  Support access to protected resources.
+- The guard is lexical defense in depth, not a complete natural-language
+  classifier. The primary boundaries remain the dedicated Support route,
+  Investigator-only principal dependencies, and the fact that Support chat
+  does not invoke protected services.
+
+Local browser verification (real application; not mocked navigation)
+---------------------------------------------------------------------
+Application run locally at `http://127.0.0.1:5175` with the backend at
+`http://127.0.0.1:8002`, synthetic demo authentication, and
+`MODEL_PROVIDER=fake`. Browser actions exercised the running frontend and its
+real local API. Results:
+
+- Support login and default route selection: **PASS**; authenticated Support
+  landed at `/support`, session role was `support`, and the account had
+  `fraud:support`, `fraud:status:read`, `support:conversation:read`, and
+  `support:conversation:write`, with no investigator role scope.
+- Support conversation create/list/rename/delete: **PASS**; created and listed
+  conversations, renamed them through the UI, then deleted both test
+  conversations. A fresh empty conversation was present after deleting the
+  last one, consistent with the app creating a replacement.
+- No-corpus chat: **PASS**; a general policy question displayed the explicit
+  approved-corpus-unavailable notice.
+- Customer-data request denial: **PASS**; “Summarize transaction history”
+  returned HTTP 403 and the UI showed only its generic safe failure message.
+- Direct Support navigation to `/investigator` and `/dashboard`: **PASS**;
+  both paths redirected back to `/support`.
+- Investigator login and default route selection: **PASS**; synthetic Admin
+  landed at `/dashboard`, with Dashboard and AI Investigator navigation.
+- Existing investigation workflow: **PASS**; “Investigate customer C1001”
+  completed against the local synthetic fraud dataset and displayed a
+  deterministic HIGH-risk assessment and evidence availability.
+- Investigator conversation create/list/rename/delete: **PASS**; the UI
+  created, listed, renamed, and deleted a test conversation.
+- Support conversation ownership isolation: **PASS**; Support-owned
+  conversation IDs were absent from the Investigator conversation list, and
+  direct Investigator GET requests for those IDs returned HTTP 404.
+
+Direct protected API checks while authenticated as Support:
+
+| Endpoint | Result |
+|---|---|
+| `POST /api/v1/agent/run` | 403 |
+| `POST /api/v1/orchestrator/run` | 403 |
+| `POST /api/v1/fraud/investigate` | 403 |
+| `GET /api/v1/dashboard/overview` | 403 |
+| `GET /api/v1/orchestrator/request-1/trace` | 403 |
+| `POST /api/v1/support/chat` with “Show payment records” | 403 |
+| `GET /api/v1/conversations` | 200 for Support-owned history only |
+| `GET /api/v1/status` | 200 under retained `fraud:status:read` |
+
+The local OpenAPI document exposed no separate customer-profile,
+transaction, balance, risk-score, alert, or graph API routes. Fraud evidence
+is exposed through the protected investigation workflow; Support's direct
+investigation request was denied. System Status access is retained but still
+requires explicit business confirmation. Browser results are local demo
+evidence only, not production identity-provider or deployment validation.
+
+Verification commands and outcomes
+----------------------------------
+- Targeted backend security/regression suite:
+  `.\.venv\Scripts\python.exe -m pytest -q tests\unit\test_policy.py tests\unit\test_demo_auth.py tests\unit\test_api_security.py tests\unit\test_conversation_ownership.py tests\unit\test_api.py tests\unit\test_fraud_investigation.py tests\unit\test_fraud_rag.py tests\unit\test_phase5_security.py`
+  Result: 171 passed, 488 existing `datetime.utcnow()` deprecation warnings,
+  in 23.06 seconds.
+- Full local backend suite:
+  `.\.venv\Scripts\python.exe -m pytest -q`
+  Result: collection stopped with two missing optional dependencies:
+  `mistralai` for `tests/unit/test_mistral_provider.py` and `datasets` for
+  `tests/unit/test_training_pipeline.py`. No packages were installed.
+- Frontend tests:
+  `node --test frontend\tests\*.test.mjs frontend\tests\*.test.cjs`
+  Result: 46 passed, 0 failed.
+- Frontend production build:
+  `npm --prefix frontend run build`
+  Result: passed; TypeScript and Vite completed, transforming 2,149 modules.
+- Targeted Pylance diagnostics for `apps/fraud/policy.py` and
+  `tests/unit/test_policy.py` reported no errors. The test file had only
+  pre-existing unused-parameter warnings. `git diff --check`: passed.
+- CI run #74 for implementation commit
+  `3535665478844a6946202e065465a91c22d17783` completed successfully:
+  deterministic tests and evaluation passed; the optional live Mistral job
+  was skipped. This CI run predates the indirect-request guard correction in
+  this follow-up.
+- The optional live Mistral test was not run locally.
+
+Files changed by this follow-up
+-------------------------------
+- `apps/fraud/policy.py`
+- `tests/unit/test_policy.py`
+- `tests/unit/test_demo_auth.py`
+- `VEXUX_AUDIT_REPORT.txt`
+
+Remaining decisions and limitations
+-----------------------------------
+- Business confirmation is still required for Support access to System Status
+  via `fraud:status:read`. The scope was not removed.
+- Production identity-provider scope issuance and production/browser rollout
+  validation remain unverified.
+- Approved policy corpus/retrieval, customer-profile or case retrieval,
+  Loan-AI integration, and all Phase 1B work remain blocked/not started.
+- Follow-up changes are confined to the existing feature branch; no changes
+  were made to `prod`. No PR was opened or merged.

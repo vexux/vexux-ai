@@ -539,6 +539,60 @@ def test_support_uses_separate_chat_route_without_investigator_access(
     assert status.status_code == 200
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Summarize transaction history",
+        "Describe account activity",
+        "Explain the linked case",
+        "Show payment records",
+        "Review risk scores",
+        "What is the procedure for analyzing account activity?",
+        "Retrieve C-1001",
+        "Retrieve C 1001",
+    ],
+)
+def test_support_chat_denies_indirect_customer_data_before_service_resolution(
+    demo_environment, monkeypatch, query
+):
+    client = _client()
+    assert _login(client, "support", PASSWORDS["support"]).status_code == 200
+    protected_service_calls = []
+    monkeypatch.setattr(
+        "api.main.get_agent",
+        lambda: protected_service_calls.append("agent"),
+    )
+    monkeypatch.setattr(
+        "api.main.get_real_agent",
+        lambda: protected_service_calls.append("real_agent"),
+    )
+    monkeypatch.setattr(
+        "api.main.get_orchestrator",
+        lambda: protected_service_calls.append("orchestrator"),
+    )
+    monkeypatch.setattr(
+        "api.main.get_config",
+        lambda: protected_service_calls.append("database_config"),
+    )
+    monkeypatch.setattr(
+        "api.main._retrieve_rag_references",
+        lambda *_args, **_kwargs: protected_service_calls.append("rag"),
+    )
+    monkeypatch.setattr(
+        "api.main.SQLiteFraudRepository",
+        lambda *_args, **_kwargs: protected_service_calls.append("sqlite_repository"),
+    )
+
+    response = client.post(
+        "/api/v1/support/chat",
+        headers=_csrf_headers(client),
+        json={"query": query},
+    )
+
+    assert response.status_code == 403
+    assert protected_service_calls == []
+
+
 def test_post_requests_require_csrf_for_authenticated_sessions(demo_environment):
     client = _client()
     assert _login(client, "admin", PASSWORDS["admin"]).status_code == 200

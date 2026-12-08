@@ -3,7 +3,10 @@ import re
 from core.policy.default import DefaultPolicy, PolicyDecision
 from apps.fraud.identity import DEFAULT_ACTOR, TRUSTED_ACTORS
 
-_CUSTOMER_ID = re.compile(r"\bC\d{4}\b", re.IGNORECASE)
+_CUSTOMER_ID = re.compile(
+    r"\b(?:C|CUSTOMER)\s*[-#]?\s*\d{4,}\b",
+    re.IGNORECASE,
+)
 _SUPPORT_POLICY_INTENT = re.compile(
     r"\b(?:policy|guidelines?|guidance|recommendations?|"
     r"how should|how to|steps to|what should|what does|"
@@ -15,16 +18,37 @@ _SUPPORT_POLICY_INTENT = re.compile(
 _SUPPORT_DIRECT_CUSTOMER_REFERENCE = re.compile(
     r"\b(?:the|this|that|my|their|his|her|last|latest|recent)\s+"
     r"(?:customer|account)\b|"
-    r"\b(?:my|their|his|her)\s+(?:transactions?|alerts?)\b|"
-    r"\b(?:customer|account|transaction|alert)\s+"
+    r"\b(?:linked|related|associated|connected|specific|flagged)\s+"
+    r"(?:customers?|accounts?|transactions?|alerts?|payments?|cases?|"
+    r"devices?|records?|histories|activities|balances?|risk\s+scores?)\b|"
+    r"\b(?:my|their|his|her)\s+"
+    r"(?:transactions?|alerts?|payments?|cases?|devices?|accounts?)\b|"
+    r"\b(?:customer|account|transaction|alert|payment|case|device|record)\s+"
     r"(?:id|number|record|details?)\b|"
-    r"\b(?:customer|account|transaction|alert)'s\b|"
+    r"\b(?:customer|account|transaction|alert|payment|case|device)'s\b|"
     r"\bfor (?:the )?customer\b",
     re.IGNORECASE,
 )
 _SUPPORT_DATA_ACTION = re.compile(
-    r"\b(?:investigat(?:e|ion|ing)|show|list|retrieve|find|count|"
-    r"get|fetch|review|analyse|analyze|assess|compare|latest|recent)\b",
+    r"\b(?:investigat(?:e|es|ed|ing)|show(?:s|ing)?|"
+    r"list(?:s|ed|ing)?|retriev(?:e|es|ed|ing)|find(?:s|ing|found)?|"
+    r"count(?:s|ed|ing)?|get|fetch(?:es|ed|ing)?|review(?:s|ed|ing)?|"
+    r"analy[sz](?:e|es|ed|ing|is)|assess(?:es|ed|ing)?|"
+    r"compar(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|"
+    r"describ(?:e|es|ed|ing)|explain(?:s|ed|ing)?|"
+    r"report(?:s|ed|ing)?|inspect(?:s|ed|ing)?|check(?:s|ed|ing)?|"
+    r"trace(?:s|d|ing)?|look\s+up|provid(?:e|es|ed|ing)|"
+    r"return(?:s|ed|ing)?|display(?:s|ed|ing)?)\b",
+    re.IGNORECASE,
+)
+_SUPPORT_CUSTOMER_DATA_TERM = re.compile(
+    r"\b(?:customers?|accounts?|transactions?|payments?|alerts?|"
+    r"balances?|risk(?:\s+scores?)?|scores?|cases?|graphs?|devices?|"
+    r"records?|histories|activities|investigation\s+reports?)\b",
+    re.IGNORECASE,
+)
+_SUPPORT_EXPLICIT_POLICY_FRAMING = re.compile(
+    r"\b(?:polic(?:y|ies)|guidelines?|procedure|guidance|recommendations?)\b",
     re.IGNORECASE,
 )
 
@@ -40,15 +64,18 @@ def is_support_customer_data_request(query: str) -> bool:
         _SUPPORT_DIRECT_CUSTOMER_REFERENCE.search(normalized)
     )
     has_data_action = bool(_SUPPORT_DATA_ACTION.search(normalized))
-    has_customer_data_term = bool(
-        re.search(r"\b(?:customer|account|transaction|alert)\w*\b", normalized, re.I)
+    has_customer_data_term = bool(_SUPPORT_CUSTOMER_DATA_TERM.search(normalized))
+    has_explicit_policy_framing = bool(
+        _SUPPORT_EXPLICIT_POLICY_FRAMING.search(normalized)
     )
 
-    if has_policy_intent and not has_direct_customer_reference:
-        return False
     if has_direct_customer_reference:
         return True
-    return has_customer_data_term and (has_data_action or not has_policy_intent)
+    if not has_customer_data_term:
+        return False
+    if has_policy_intent and has_explicit_policy_framing and not has_data_action:
+        return False
+    return True
 
 
 class FraudPolicy(DefaultPolicy):

@@ -1,3 +1,5 @@
+import pytest
+
 from agent.execution_manager import ExecutionManager
 from agent.observer import Observer
 from core.contracts.execution import AgentContext, Plan, Task
@@ -53,3 +55,26 @@ def test_support_customer_investigation_is_treated_as_customer_data_request():
     assert is_support_customer_data_request(
         "Investigate customer C1001 and identify suspicious connected accounts"
     ) is True
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Summarize transaction history",
+        "Describe account activity",
+        "Explain the linked case",
+        "Show payment records",
+        "Review risk scores",
+        "What is the procedure for analyzing account activity?",
+        "Retrieve C-1001",
+        "Retrieve C 1001",
+    ],
+)
+def test_support_indirect_customer_data_requests_are_denied(query):
+    assert is_support_customer_data_request(query) is True
+
+
+def test_support_general_policy_question_is_not_customer_data_request():
+    assert is_support_customer_data_request(
+        "What is the transaction-monitoring procedure for open high-severity alerts?"
+    ) is False
