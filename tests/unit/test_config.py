@@ -86,6 +86,77 @@ def test_local_rag_inference_is_explicitly_configured(monkeypatch):
     assert load_config_from_env().local_rag_inference_enabled is True
 
 
+def test_support_policy_settings_are_loaded_and_validated(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MODEL_PROVIDER=fake\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "_ENV_FILE", env_file)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    for name in (
+        "SUPPORT_POLICY_DB_PATH",
+        "SUPPORT_POLICY_TOP_K",
+        "SUPPORT_POLICY_RELEVANCE_THRESHOLD",
+        "SUPPORT_POLICY_CHUNK_SIZE",
+        "SUPPORT_POLICY_CHUNK_OVERLAP",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    defaults = load_config_from_env()
+    assert defaults.support_policy_db_path == str(
+        config_module._DEFAULT_SUPPORT_POLICY_DB_PATH
+    )
+    assert defaults.support_policy_top_k == 3
+    assert defaults.support_policy_relevance_threshold == 0.5
+    assert defaults.support_policy_chunk_size == 600
+    assert defaults.support_policy_chunk_overlap == 100
+
+    monkeypatch.setenv("SUPPORT_POLICY_DB_PATH", str(tmp_path / "policy.sqlite"))
+    monkeypatch.setenv("SUPPORT_POLICY_TOP_K", "5")
+    monkeypatch.setenv("SUPPORT_POLICY_RELEVANCE_THRESHOLD", "-0.25")
+    monkeypatch.setenv("SUPPORT_POLICY_CHUNK_SIZE", "800")
+    monkeypatch.setenv("SUPPORT_POLICY_CHUNK_OVERLAP", "120")
+    configured = load_config_from_env()
+    assert configured.support_policy_db_path == str(tmp_path / "policy.sqlite")
+    assert configured.support_policy_top_k == 5
+    assert configured.support_policy_relevance_threshold == -0.25
+    assert configured.support_policy_chunk_size == 800
+    assert configured.support_policy_chunk_overlap == 120
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SUPPORT_POLICY_TOP_K", "0"),
+        ("SUPPORT_POLICY_RELEVANCE_THRESHOLD", "nan"),
+        ("SUPPORT_POLICY_CHUNK_SIZE", "99"),
+    ],
+)
+def test_support_policy_numeric_settings_reject_invalid_values(
+    monkeypatch, tmp_path, name, value
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MODEL_PROVIDER=fake\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "_ENV_FILE", env_file)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError):
+        load_config_from_env()
+
+
+def test_support_policy_chunk_overlap_must_be_less_than_chunk_size(
+    monkeypatch, tmp_path
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MODEL_PROVIDER=fake\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "_ENV_FILE", env_file)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    monkeypatch.setenv("SUPPORT_POLICY_CHUNK_SIZE", "100")
+    monkeypatch.setenv("SUPPORT_POLICY_CHUNK_OVERLAP", "100")
+
+    with pytest.raises(ValueError, match="SUPPORT_POLICY_CHUNK_OVERLAP"):
+        load_config_from_env()
+
+
 def test_boolean_parsing_true_values():
     for val in ("1","true","yes","on","TRUE","Yes"):
         assert _parse_bool(val) is True

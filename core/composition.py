@@ -37,15 +37,10 @@ from core.specialized_agents.llm_delegation_planner import LLMDelegationPlanner
 from pathlib import Path
 
 
-def create_agent(rag_documents_path=None, *, enable_rag=True):
-
-    # -------------------------
-    # Model
-    # -------------------------
-
-    # Load centralized configuration
+def create_model_gateway(config=None):
+    """Construct the configured model provider behind the shared gateway."""
     from core.config import get_config
-    config = get_config()
+    config = config or get_config()
     provider_name = config.model_provider
 
     if provider_name not in {"mistral", "qwen", "qwen3", "llama_cpp", "ollama", "fake"}:
@@ -107,9 +102,48 @@ def create_agent(rag_documents_path=None, *, enable_rag=True):
             type(exc).__name__,
         ) from exc
 
-    model_gateway = ModelGateway(
-        provider=provider
+    return ModelGateway(provider=provider)
+
+
+def create_support_policy_service(config=None):
+    """Compose the isolated Support policy capability without loading its models."""
+    from apps.support.policy.service import SupportPolicyService
+    from apps.support.policy.store import SupportPolicyStore
+    from core.config import get_config
+    from rag.embedder import Embedder
+
+    config = config or get_config()
+
+    def model_gateway_factory():
+        if config.model_provider == "fake":
+            raise RuntimeError(
+                "A non-test model provider is required for policy answers."
+            )
+        return create_model_gateway(config)
+
+    return SupportPolicyService(
+        SupportPolicyStore(config.support_policy_db_path),
+        embedder=Embedder(
+            model_name=config.rag_embedding_model_id,
+            model_path=config.rag_embedding_model_path,
+        ),
+        model_gateway_factory=model_gateway_factory,
+        top_k=config.support_policy_top_k,
+        relevance_threshold=config.support_policy_relevance_threshold,
+        chunk_size=config.support_policy_chunk_size,
+        chunk_overlap=config.support_policy_chunk_overlap,
     )
+
+
+def create_agent(rag_documents_path=None, *, enable_rag=True):
+
+    # -------------------------
+    # Model
+    # -------------------------
+
+    from core.config import get_config
+    config = get_config()
+    model_gateway = create_model_gateway(config)
 
     # -------------------------
     # RAG

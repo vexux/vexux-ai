@@ -132,13 +132,61 @@ export interface SystemStatus {
 
 export interface SupportOverview {
   conversation_count: number
+  approved_policy_count: number
   recent_activity: {
     title: string
     updated_at: string
   }[]
   customer_lookup_state: 'pending_approval'
-  policy_library_state: 'not_configured'
-  knowledge_retrieval_state: 'unavailable'
+  policy_library_state: 'not_configured' | 'available' | 'indexing' | 'degraded'
+  knowledge_retrieval_state: 'available' | 'unavailable'
+}
+
+export interface SupportPolicyCitation {
+  document_id: string
+  title: string
+  version: string
+  section: string
+  page_number: number | null
+}
+
+export interface SupportChatResponse {
+  request_id: string
+  success: boolean
+  status: 'grounded' | 'no_evidence'
+  output: string
+  citations: SupportPolicyCitation[]
+}
+
+export interface SupportPolicyDocument {
+  document_id: string
+  filename: string
+  title: string
+  version: string
+  format: 'md' | 'txt'
+  approval_status: 'pending' | 'approved'
+  index_status: 'not_indexed' | 'indexing' | 'indexed' | 'failed'
+  created_at: string
+  updated_at: string
+}
+
+export interface SupportPolicyDocumentDetail extends SupportPolicyDocument {
+  content: string
+}
+
+export interface SupportPolicyDocumentList {
+  documents: SupportPolicyDocument[]
+  manager_mode: boolean
+}
+
+export interface SupportPolicySearchResult {
+  document_id: string
+  title: string
+  version: string
+  section: string
+  page_number: number | null
+  score: number
+  excerpt: string
 }
 
 export interface DashboardSourceStatus {

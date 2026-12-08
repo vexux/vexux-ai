@@ -143,6 +143,14 @@ def get_support_conversation_read_principal(
     return principal
 
 
+def get_support_policy_manager_principal(
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+) -> AuthenticatedPrincipal:
+    """Require the unassigned policy-management capability for document writes."""
+    principal.require_scope("support:policy:manage")
+    return principal
+
+
 def _require_conversation_scope(
     principal: AuthenticatedPrincipal,
     action: str,

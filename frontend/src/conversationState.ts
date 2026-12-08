@@ -1,10 +1,11 @@
-import type { FraudResponse } from './types'
+import type { FraudResponse, SupportPolicyCitation } from './types'
 
 export interface ConversationMessage {
   id: string
   role: 'user' | 'assistant'
   text?: string
   response?: FraudResponse
+  citations?: SupportPolicyCitation[]
 }
 
 export interface Conversation {

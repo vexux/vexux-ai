@@ -103,14 +103,14 @@ export default function SupportDashboard() {
           <MetricCard
             icon={BookOpen}
             label="Policy library"
-            value={overview ? statusLabel(overview.policy_library_state) : 'Unavailable'}
-            detail="No authoritative policy corpus is configured"
+            value={overview ? overview.approved_policy_count.toLocaleString() : 'Unavailable'}
+            detail={overview ? statusLabel(overview.policy_library_state) : 'Policy library status unavailable'}
           />
           <MetricCard
             icon={Database}
             label="Knowledge retrieval"
             value={overview ? statusLabel(overview.knowledge_retrieval_state) : 'Unavailable'}
-            detail="Support retrieval is not enabled"
+            detail={overview?.knowledge_retrieval_state === 'available' ? 'Approved policy evidence is searchable' : 'No searchable approved policy evidence is available'}
           />
         </section>
 
@@ -120,7 +120,7 @@ export default function SupportDashboard() {
               <MessageCircle aria-hidden="true" className="h-5 w-5 text-blue-700" />
               <h2 className="font-bold text-slate-900">Policy Assistant</h2>
             </div>
-            <p className="mt-2 text-sm leading-6 text-slate-600">The Support chat boundary is available, but policy answers remain disabled until an approved corpus is configured.</p>
+            <p className="mt-2 text-sm leading-6 text-slate-600">Ask questions grounded in approved Support documents. Answers include verifiable source references and decline when evidence is insufficient.</p>
             <Link to="/support/assistant" className="mt-4 inline-flex rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">Open assistant</Link>
           </article>
 
@@ -133,13 +133,13 @@ export default function SupportDashboard() {
             <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-amber-800">Pending approval</p>
           </article>
 
-          <article aria-disabled="true" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2">
               <BookOpen aria-hidden="true" className="h-5 w-5 text-slate-500" />
               <h2 className="font-bold text-slate-900">Policy Library</h2>
             </div>
-            <p className="mt-2 text-sm leading-6 text-slate-600">No approved policy corpus is configured. No policy documents or retrieval results are shown.</p>
-            <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Not configured</p>
+            <p className="mt-2 text-sm leading-6 text-slate-600">Browse the approved Support policy collection and search its available documents.</p>
+            <Link to="/support/policies" className="mt-4 inline-flex rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Open policy library</Link>
           </article>
         </section>
 

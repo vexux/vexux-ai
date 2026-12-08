@@ -5,6 +5,7 @@ variables consistently across the application. This module intentionally
 avoids including secrets in repr/serialization.
 """
 from dataclasses import dataclass, field
+import math
 import os
 from pathlib import Path
 from typing import Optional
@@ -46,6 +47,12 @@ _DEFAULT_RAG_EMBEDDING_MODEL_PATH = (
     / "embeddings"
     / "bge-small-en-v1.5"
 )
+_DEFAULT_SUPPORT_POLICY_DB_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "support_policy"
+    / "policy_library.sqlite3"
+)
 
 
 def _local_env_values() -> dict[str, str]:
@@ -84,6 +91,25 @@ def _parse_int(value: Optional[str], default: int, min_value: int = 1, max_value
     return v
 
 
+def _parse_float(
+    value: Optional[str],
+    default: float,
+    min_value: float,
+    max_value: float,
+) -> float:
+    if value is None or str(value).strip() == "":
+        return default
+    try:
+        parsed = float(value)
+    except Exception as exc:
+        raise ValueError(f"Invalid float value: {value}") from exc
+    if not math.isfinite(parsed) or not min_value <= parsed <= max_value:
+        raise ValueError(
+            f"Float value must be between {min_value} and {max_value}"
+        )
+    return parsed
+
+
 @dataclass
 class Config:
     model_provider: str = "fake"
@@ -104,6 +130,11 @@ class Config:
     llama_cpp_max_new_tokens: int = 256
     rag_embedding_model_id: str = "BAAI/bge-small-en-v1.5"
     rag_embedding_model_path: str = str(_DEFAULT_RAG_EMBEDDING_MODEL_PATH)
+    support_policy_db_path: str = str(_DEFAULT_SUPPORT_POLICY_DB_PATH)
+    support_policy_top_k: int = 3
+    support_policy_relevance_threshold: float = 0.5
+    support_policy_chunk_size: int = 600
+    support_policy_chunk_overlap: int = 100
     autonomous_delegation_enabled: bool = False
     max_autonomous_delegations: int = 4
     max_parallel_tasks: int = 1
@@ -283,6 +314,38 @@ def load_config_from_env(prefix: str = "") -> Config:
         e("RAG_EMBEDDING_MODEL_PATH")
         or str(_DEFAULT_RAG_EMBEDDING_MODEL_PATH)
     )
+    support_policy_db_path = (
+        e("SUPPORT_POLICY_DB_PATH") or str(_DEFAULT_SUPPORT_POLICY_DB_PATH)
+    )
+    support_policy_top_k = _parse_int(
+        e("SUPPORT_POLICY_TOP_K"),
+        default=3,
+        min_value=1,
+        max_value=10,
+    )
+    support_policy_relevance_threshold = _parse_float(
+        e("SUPPORT_POLICY_RELEVANCE_THRESHOLD"),
+        default=0.5,
+        min_value=-1.0,
+        max_value=1.0,
+    )
+    support_policy_chunk_size = _parse_int(
+        e("SUPPORT_POLICY_CHUNK_SIZE"),
+        default=600,
+        min_value=100,
+        max_value=4000,
+    )
+    support_policy_chunk_overlap = _parse_int(
+        e("SUPPORT_POLICY_CHUNK_OVERLAP"),
+        default=100,
+        min_value=0,
+        max_value=3999,
+    )
+    if support_policy_chunk_overlap >= support_policy_chunk_size:
+        raise ValueError(
+            "SUPPORT_POLICY_CHUNK_OVERLAP must be smaller than "
+            "SUPPORT_POLICY_CHUNK_SIZE."
+        )
 
     autonomous_delegation_enabled = _parse_bool(e("ENABLE_AUTONOMOUS_DELEGATION"))
 
@@ -326,6 +389,11 @@ def load_config_from_env(prefix: str = "") -> Config:
         llama_cpp_max_new_tokens=llama_cpp_max_new_tokens,
         rag_embedding_model_id=rag_embedding_model_id,
         rag_embedding_model_path=rag_embedding_model_path,
+        support_policy_db_path=support_policy_db_path,
+        support_policy_top_k=support_policy_top_k,
+        support_policy_relevance_threshold=support_policy_relevance_threshold,
+        support_policy_chunk_size=support_policy_chunk_size,
+        support_policy_chunk_overlap=support_policy_chunk_overlap,
         autonomous_delegation_enabled=autonomous_delegation_enabled,
         max_autonomous_delegations=max_autonomous_delegations,
         max_parallel_tasks=max_parallel_tasks,
@@ -372,6 +440,11 @@ def _env_snapshot(prefix: str = "") -> tuple:
         "LLAMA_CPP_MAX_NEW_TOKENS",
         "RAG_EMBEDDING_MODEL_ID",
         "RAG_EMBEDDING_MODEL_PATH",
+        "SUPPORT_POLICY_DB_PATH",
+        "SUPPORT_POLICY_TOP_K",
+        "SUPPORT_POLICY_RELEVANCE_THRESHOLD",
+        "SUPPORT_POLICY_CHUNK_SIZE",
+        "SUPPORT_POLICY_CHUNK_OVERLAP",
         "ENABLE_AUTONOMOUS_DELEGATION",
         "MAX_AUTONOMOUS_DELEGATIONS",
         "AGENT_MAX_PARALLEL_TASKS",

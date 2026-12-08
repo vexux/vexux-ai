@@ -3,9 +3,6 @@ import { Send } from 'lucide-react'
 import { supportChat } from '../api'
 import { useConversations } from '../conversations'
 
-const CORPUS_NOTICE =
-  'Support policy responses are not enabled because an approved policy reference corpus has not been configured. No customer information is available through this assistant.'
-
 export default function SupportWorkspace() {
   const {
     activeId,
@@ -35,6 +32,7 @@ export default function SupportWorkspace() {
         id: crypto.randomUUID(),
         role: 'assistant',
         text: response.output,
+        citations: response.citations,
       })
     } catch {
       await appendMessage(conversationId, {
@@ -52,23 +50,39 @@ export default function SupportWorkspace() {
       <header className="flex h-[72px] shrink-0 items-center border-b border-slate-200 bg-white px-6">
         <div>
           <h1 className="text-lg font-bold text-slate-900">Support Policy Assistant</h1>
-          <p className="mt-0.5 text-xs text-slate-500">Separate Support workspace</p>
+          <p className="mt-0.5 text-xs text-slate-500">Answers use approved Support documents only</p>
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-4xl space-y-4 px-6 py-6">
           <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-            {CORPUS_NOTICE}
+            Policy answers are grounded in the approved Support library and include source citations. If that evidence is insufficient, the assistant will say so. Customer-specific and fraud-investigation requests are not available here.
           </p>
           {isLoading && <p role="status" className="text-sm text-slate-500">Loading your Support conversations…</p>}
           {activeConversation.messages.map((message) => (
-            <div key={message.id} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <div key={message.id}>
+            <div className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <p className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${message.role === 'user' ? 'bg-blue-600 text-white' : 'border border-slate-200 bg-white text-slate-700'}`}>
                 {message.text}
               </p>
             </div>
+            {message.role === 'assistant' && message.citations && message.citations.length > 0 && (
+              <section aria-label="Policy sources" className="ml-2 max-w-[80%] rounded-xl border border-slate-200 bg-white p-3">
+                <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500">Approved sources</h2>
+                <ul className="mt-2 space-y-1">
+                  {message.citations.map((citation) => (
+                    <li key={`${citation.document_id}:${citation.version}:${citation.section}`} className="text-xs text-slate-700">
+                      <span className="font-semibold">{citation.title}</span>
+                      <span> · version {citation.version} · {citation.section}</span>
+                      {citation.page_number !== null && <span> · page {citation.page_number}</span>}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            </div>
           ))}
-          {pending && <p role="status" className="text-sm text-slate-500">Checking Support chat availability…</p>}
+          {pending && <p role="status" className="text-sm text-slate-500">Searching approved policy documents and preparing a cited answer…</p>}
         </div>
       </div>
       <div className="shrink-0 border-t border-slate-200 bg-white px-6 py-4">

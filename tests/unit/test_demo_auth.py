@@ -8,7 +8,12 @@ from api.authentication import (
     is_allowed_demo_origin,
     validate_demo_auth_config,
 )
-from api.main import app, get_conversation_store
+from api.main import (
+    app,
+    get_conversation_store,
+    get_support_policy_reader_service,
+    get_support_policy_service_factory,
+)
 from api.conversation_store import SQLiteConversationStore
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.audit_logger import clear_events, get_events
@@ -115,6 +120,13 @@ def test_support_overview_is_owner_scoped_and_excludes_messages(
     store = SQLiteConversationStore(tmp_path / "support-overview.db")
     original_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_conversation_store] = lambda: store
+    app.dependency_overrides[get_support_policy_reader_service] = lambda: (
+        SimpleNamespace(overview=lambda: {
+            "approved_policy_count": 0,
+            "policy_library_state": "not_configured",
+            "knowledge_retrieval_state": "unavailable",
+        })
+    )
     monkeypatch.setattr(
         "api.main.get_real_agent",
         lambda: pytest.fail("Support overview must not resolve the fraud agent."),
@@ -174,6 +186,7 @@ def test_support_overview_is_owner_scoped_and_excludes_messages(
         "customer_lookup_state": "pending_approval",
         "policy_library_state": "not_configured",
         "knowledge_retrieval_state": "unavailable",
+        "approved_policy_count": 0,
     }
     assert "C1001" not in response.text
     assert "private-message" not in response.text
@@ -678,14 +691,28 @@ def test_support_uses_separate_chat_route_without_investigator_access(
     assert agent_calls == []
     assert sqlite_calls == []
 
+    app.dependency_overrides[get_support_policy_service_factory] = lambda: (
+        lambda: SimpleNamespace(
+            answer=lambda _query: {
+                "status": "no_evidence",
+                "output": (
+                    "I cannot establish an answer from the currently available "
+                    "approved policy documents."
+                ),
+                "citations": [],
+            }
+        )
+    )
     policy_query = client.post(
         "/api/v1/support/chat",
         headers=_csrf_headers(client),
         json={"query": "What does the shared-device investigation policy recommend?"},
     )
     assert policy_query.status_code == 200
-    assert policy_query.json()["success"] is False
-    assert "approved policy reference corpus" in policy_query.json()["output"]
+    assert policy_query.json()["success"] is True
+    assert policy_query.json()["status"] == "no_evidence"
+    assert "cannot establish an answer" in policy_query.json()["output"]
+    assert policy_query.json()["citations"] == []
     assert agent_calls == []
     assert sqlite_calls == []
 
@@ -750,6 +777,10 @@ def test_support_chat_denies_indirect_customer_data_before_service_resolution(
     monkeypatch.setattr(
         "api.main._retrieve_rag_references",
         lambda *_args, **_kwargs: protected_service_calls.append("rag"),
+    )
+    monkeypatch.setattr(
+        "api.main.get_support_policy_service",
+        lambda: protected_service_calls.append("support_policy_service"),
     )
     monkeypatch.setattr(
         "api.main.SQLiteFraudRepository",

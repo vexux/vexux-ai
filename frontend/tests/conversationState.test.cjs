@@ -138,6 +138,30 @@ test('legacy saved conversations restore with automatic title behavior enabled',
   assert.equal(withMessage[0].title, 'Investigate C1001')
 })
 
+test('Support policy citations survive conversation persistence and restore', async () => {
+  const { appendConversationMessage, createConversation, restoreConversationState } = await statePromise
+  const conversation = createConversation('Policy question', () => 'support-conversation')
+  const citations = [{
+    document_id: 'approved-policy',
+    title: 'Approved policy',
+    version: '2',
+    section: 'Verification',
+    page_number: null,
+  }]
+  const withAnswer = appendConversationMessage([conversation], conversation.id, {
+    id: 'support-answer',
+    role: 'assistant',
+    text: 'Use the approved verification procedure.',
+    citations,
+  })
+  const restored = restoreConversationState(JSON.stringify({
+    conversations: withAnswer,
+    activeId: conversation.id,
+  }))
+
+  assert.deepEqual(restored.conversations[0].messages[0].citations, citations)
+})
+
 test('deleting an inactive conversation keeps the active conversation', async () => {
   const { createConversation, deleteConversation } = await statePromise
   const first = createConversation('First', () => 'conversation-a')

@@ -7,6 +7,7 @@ import Dashboard from './components/Dashboard'
 import LoginPage from './components/LoginPage'
 import Sidebar from './components/Sidebar'
 import SupportDashboard from './components/SupportDashboard'
+import SupportPolicyLibrary from './components/SupportPolicyLibrary'
 import SupportWorkspace from './components/SupportWorkspace'
 import SystemStatusPage from './components/SystemStatus'
 
@@ -98,6 +99,7 @@ function AuthenticatedApplication() {
           <Route path="/dashboard" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:dashboard:read') ? <Dashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/investigator" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:investigator') ? <ChatWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/support" element={user.scopes.includes('fraud:support') ? <SupportDashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/support/policies" element={user.scopes.includes('fraud:support') ? <SupportPolicyLibrary /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/support/assistant" element={user.scopes.includes('fraud:support') ? <SupportWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/status" element={user.scopes.includes('fraud:status:read') ? <SystemStatusPage /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="*" element={<Navigate to={defaultRoute(user.scopes)} replace />} />

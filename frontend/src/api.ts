@@ -1,4 +1,15 @@
-import type { DashboardOverview, FraudResponse, SupportOverview, SystemStatus } from './types'
+import type {
+  DashboardOverview,
+  FraudResponse,
+  SupportChatResponse,
+  SupportOverview,
+  SupportPolicyCitation,
+  SupportPolicyDocument,
+  SupportPolicyDocumentDetail,
+  SupportPolicyDocumentList,
+  SupportPolicySearchResult,
+  SystemStatus,
+} from './types'
 import type { Conversation, ConversationMessage } from './conversationState'
 
 const viteEnv = (import.meta as ImportMeta & {
@@ -88,12 +99,6 @@ export interface AuthSession {
   csrf_token: string
 }
 
-export interface SupportChatResponse {
-  request_id: string
-  success: boolean
-  output: string
-}
-
 export interface AuthConfiguration {
   auth_mode: string
   demo_enabled: boolean
@@ -136,6 +141,18 @@ async function request(path: string, init: RequestInit = {}, notifyUnauthorized 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSupportPolicyCitation(value: unknown): value is SupportPolicyCitation {
+  return isRecord(value)
+    && typeof value.document_id === 'string'
+    && typeof value.title === 'string'
+    && typeof value.version === 'string'
+    && typeof value.section === 'string'
+    && (value.page_number === null
+      || (typeof value.page_number === 'number'
+        && Number.isInteger(value.page_number)
+        && value.page_number > 0))
 }
 
 function isStructuredFailure(
@@ -308,13 +325,18 @@ export async function supportChat(query: string): Promise<SupportChatResponse> {
     || !response.request_id.trim()
     || typeof response.success !== 'boolean'
     || typeof response.output !== 'string'
+    || (response.status !== 'grounded' && response.status !== 'no_evidence')
+    || !Array.isArray(response.citations)
+    || !response.citations.every(isSupportPolicyCitation)
   ) {
     throw new ApiRequestError('malformed_response')
   }
   return {
     request_id: response.request_id,
     success: response.success,
+    status: response.status,
     output: response.output,
+    citations: response.citations,
   }
 }
 
@@ -323,6 +345,111 @@ export async function getSupportOverview(): Promise<SupportOverview> {
     await request('/api/v1/support/overview'),
     'Support overview failed',
   )
+}
+
+export async function getSupportPolicyDocuments(
+  query?: string,
+): Promise<SupportPolicyDocumentList> {
+  const search = query ? `?query=${encodeURIComponent(query)}` : ''
+  return checkedJson(
+    await request(`/api/v1/support/policies${search}`),
+    'Policy library lookup failed',
+  )
+}
+
+export async function searchSupportPolicies(
+  query: string,
+): Promise<SupportPolicySearchResult[]> {
+  const response = await checkedJson<{ results: SupportPolicySearchResult[] }>(
+    await request(
+      `/api/v1/support/policies/search?query=${encodeURIComponent(query)}`,
+    ),
+    'Policy search failed',
+  )
+  return response.results
+}
+
+export async function getSupportPolicyDocument(
+  documentId: string,
+): Promise<SupportPolicyDocumentDetail> {
+  return checkedJson(
+    await request(`/api/v1/support/policies/${encodeURIComponent(documentId)}`),
+    'Policy document lookup failed',
+  )
+}
+
+export interface SupportPolicyDocumentInput {
+  filename: string
+  title: string
+  version: string
+  content: string
+}
+
+export async function uploadSupportPolicyDocument(
+  document: SupportPolicyDocumentInput,
+): Promise<SupportPolicyDocument> {
+  const response = await checkedJson<{ document: SupportPolicyDocument }>(
+    await request('/api/v1/support/policies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(document),
+    }),
+    'Policy document upload failed',
+  )
+  return response.document
+}
+
+export async function replaceSupportPolicyDocument(
+  documentId: string,
+  document: SupportPolicyDocumentInput,
+): Promise<SupportPolicyDocument> {
+  const response = await checkedJson<{ document: SupportPolicyDocument }>(
+    await request(`/api/v1/support/policies/${encodeURIComponent(documentId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(document),
+    }),
+    'Policy document replacement failed',
+  )
+  return response.document
+}
+
+export async function approveSupportPolicyDocument(
+  documentId: string,
+): Promise<SupportPolicyDocument> {
+  const response = await checkedJson<{ document: SupportPolicyDocument }>(
+    await request(
+      `/api/v1/support/policies/${encodeURIComponent(documentId)}/approve`,
+      { method: 'POST' },
+    ),
+    'Policy document approval failed',
+  )
+  return response.document
+}
+
+export async function reindexSupportPolicyDocument(
+  documentId: string,
+): Promise<SupportPolicyDocument> {
+  const response = await checkedJson<{ document: SupportPolicyDocument }>(
+    await request(
+      `/api/v1/support/policies/${encodeURIComponent(documentId)}/reindex`,
+      { method: 'POST' },
+    ),
+    'Policy document reindex failed',
+  )
+  return response.document
+}
+
+export async function deleteSupportPolicyDocument(
+  documentId: string,
+): Promise<void> {
+  const response = await request(
+    `/api/v1/support/policies/${encodeURIComponent(documentId)}`,
+    { method: 'DELETE' },
+  )
+  if (!response.ok) {
+    await checkedJson<unknown>(response, 'Policy document deletion failed')
+  }
 }
 
 export async function getConversations(): Promise<Conversation[]> {

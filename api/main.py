@@ -5,13 +5,14 @@ import json
 import logging
 import inspect
 import re
+import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Literal, Optional
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -24,6 +25,7 @@ from api.security import (
     get_investigator_principal,
     get_status_principal,
     get_support_conversation_read_principal,
+    get_support_policy_manager_principal,
     get_support_principal,
 )
 from api.conversation_store import (
@@ -45,6 +47,7 @@ from api.authentication import (
     validate_demo_auth_config,
 )
 from core.composition import create_agent
+from core.composition import create_support_policy_service
 from core.orchestrator import Orchestrator
 from core.audit_logger import get_events
 from core.audit_logger import emit as emit_audit
@@ -74,6 +77,19 @@ from apps.fraud.query_classifier import (
     QueryAction,
     QueryCategory,
     classify_query,
+)
+from apps.support.policy.service import (
+    MAX_DOCUMENT_BYTES,
+    MAX_QUERY_LENGTH,
+    SupportPolicyGenerationError,
+    SupportPolicyIndexError,
+    SupportPolicyInputError,
+    SupportPolicyService,
+)
+from apps.support.policy.store import (
+    DuplicatePolicyDocumentError,
+    PolicyDocumentLimitError,
+    PolicyDocumentNotFoundError,
 )
 
 logger = logging.getLogger(__name__)
@@ -166,10 +182,74 @@ class LegacyAgentRunResponse(BaseModel):
     trace: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class SupportPolicyCitation(BaseModel):
+    document_id: str
+    title: str
+    version: str
+    section: str
+    page_number: int | None = None
+
+
 class SupportChatResponse(BaseModel):
     request_id: str
     success: bool
     output: str
+    status: Literal["grounded", "no_evidence"]
+    citations: list[SupportPolicyCitation] = Field(default_factory=list)
+
+
+class SupportPolicyDocumentSummary(BaseModel):
+    document_id: str
+    filename: str
+    title: str
+    version: str
+    format: Literal["md", "txt"]
+    approval_status: Literal["pending", "approved"]
+    index_status: Literal["not_indexed", "indexing", "indexed", "failed"]
+    created_at: str
+    updated_at: str
+
+
+class SupportPolicyDocumentDetail(SupportPolicyDocumentSummary):
+    content: str
+
+
+class SupportPolicyDocumentList(BaseModel):
+    documents: list[SupportPolicyDocumentSummary]
+    manager_mode: bool
+
+
+class SupportPolicySearchResult(BaseModel):
+    document_id: str
+    title: str
+    version: str
+    section: str
+    page_number: int | None = None
+    score: float
+    excerpt: str
+
+
+class SupportPolicySearchResponse(BaseModel):
+    results: list[SupportPolicySearchResult]
+
+
+class SupportPolicyUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    title: str = Field(min_length=1, max_length=200)
+    version: str = Field(min_length=1, max_length=64)
+    content: str = Field(min_length=1, max_length=MAX_DOCUMENT_BYTES)
+
+
+class SupportPolicyManagementResponse(BaseModel):
+    document: SupportPolicyDocumentSummary
+
+
+class SupportPolicyLibraryOverview(BaseModel):
+    approved_policy_count: int
+    policy_library_state: Literal[
+        "not_configured", "available", "indexing", "degraded"
+    ]
+    knowledge_retrieval_state: Literal["available", "unavailable"]
 
 
 class SupportRecentActivity(BaseModel):
@@ -181,8 +261,11 @@ class SupportOverviewResponse(BaseModel):
     conversation_count: int
     recent_activity: list[SupportRecentActivity] = Field(default_factory=list)
     customer_lookup_state: Literal["pending_approval"]
-    policy_library_state: Literal["not_configured"]
-    knowledge_retrieval_state: Literal["unavailable"]
+    policy_library_state: Literal[
+        "not_configured", "available", "indexing", "degraded"
+    ]
+    knowledge_retrieval_state: Literal["available", "unavailable"]
+    approved_policy_count: int
 
 
 class FraudInvestigationRequest(BaseModel):
@@ -224,6 +307,10 @@ class ConversationMessagePayload(BaseModel):
     role: Literal["user", "assistant"]
     text: Optional[str] = Field(default=None, max_length=100_000)
     response: Optional[dict[str, Any]] = None
+    citations: Optional[list[SupportPolicyCitation]] = Field(
+        default=None,
+        max_length=10,
+    )
 
 
 class ConversationPayload(BaseModel):
@@ -327,6 +414,33 @@ def get_real_agent():
 def get_conversation_store() -> SQLiteConversationStore:
     """Use the existing application SQLite file for persistent conversations."""
     return SQLiteConversationStore(get_config().observability_db_path)
+
+
+@lru_cache(maxsize=1)
+def get_support_policy_service() -> SupportPolicyService:
+    """Resolve the dedicated Support policy capability from the composition root."""
+    return create_support_policy_service()
+
+
+def get_support_policy_reader_service(
+    _principal: AuthenticatedPrincipal = Depends(get_support_principal),
+) -> SupportPolicyService:
+    return get_support_policy_service()
+
+
+def get_support_policy_manager_service(
+    _principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+) -> SupportPolicyService:
+    return get_support_policy_service()
+
+
+def get_support_policy_service_factory(
+    _principal: AuthenticatedPrincipal = Depends(get_support_principal),
+):
+    """Defer service construction until after Support chat request screening."""
+    return get_support_policy_service
 
 
 _session_customer_ids: dict[tuple[str, str], tuple[str, str]] = {}
@@ -798,8 +912,9 @@ def delete_conversation(
 def support_chat(
     payload: SupportChatRequest,
     principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service_factory=Depends(get_support_policy_service_factory),
 ):
-    """Expose the Support chat boundary without accessing unapproved sources."""
+    """Answer Support policy questions only from approved Support documents."""
     request_id = str(uuid.uuid4())
     if is_support_customer_data_request(payload.query):
         raise HTTPException(
@@ -812,20 +927,73 @@ def support_chat(
         status="started",
         metadata={"endpoint": "support_chat", "actor_id": principal.actor_id},
     ))
+    try:
+        result = service_factory().answer(payload.query)
+    except SupportPolicyInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SupportPolicyIndexError as exc:
+        emit_audit(make_event(
+            "request_failed",
+            request_id=request_id,
+            status="failed",
+            metadata={
+                "endpoint": "support_chat",
+                "actor_id": principal.actor_id,
+                "failure_category": "retrieval_failed",
+            },
+        ))
+        raise HTTPException(
+            status_code=503,
+            detail="Approved policy retrieval is temporarily unavailable.",
+        ) from exc
+    except SupportPolicyGenerationError as exc:
+        emit_audit(make_event(
+            "request_failed",
+            request_id=request_id,
+            status="failed",
+            metadata={
+                "endpoint": "support_chat",
+                "actor_id": principal.actor_id,
+                "failure_category": "response_generation_failed",
+            },
+        ))
+        raise HTTPException(
+            status_code=503,
+            detail="The Support policy answer could not be generated.",
+        ) from exc
+    except sqlite3.Error as exc:
+        emit_audit(make_event(
+            "request_failed",
+            request_id=request_id,
+            status="failed",
+            metadata={
+                "endpoint": "support_chat",
+                "actor_id": principal.actor_id,
+                "failure_category": "policy_store_unavailable",
+            },
+        ))
+        raise HTTPException(
+            status_code=503,
+            detail="The Support policy library is temporarily unavailable.",
+        ) from exc
+
     emit_audit(make_event(
         "request_completed",
         request_id=request_id,
         status="completed",
-        metadata={"endpoint": "support_chat", "response_kind": "corpus_unavailable"},
+        metadata={
+            "endpoint": "support_chat",
+            "actor_id": principal.actor_id,
+            "response_kind": result["status"],
+            "citation_count": len(result["citations"]),
+        },
     ))
     return SupportChatResponse(
         request_id=request_id,
-        success=False,
-        output=(
-            "Support policy responses are not enabled because an approved "
-            "policy reference corpus has not been configured. No customer "
-            "information is available through this assistant."
-        ),
+        success=True,
+        output=result["output"],
+        status=result["status"],
+        citations=result["citations"],
     )
 
 
@@ -838,12 +1006,22 @@ def support_overview(
         get_support_conversation_read_principal
     ),
     store: SQLiteConversationStore = Depends(get_conversation_store),
+    policy_service: SupportPolicyService = Depends(
+        get_support_policy_reader_service
+    ),
 ):
     """Return Support-only availability and activity for the current subject."""
     try:
         conversations = store.list_for_owner(_conversation_owner_id(principal))
     except Exception as exc:
         raise _conversation_store_error(exc) from exc
+    try:
+        policy_overview = policy_service.overview()
+    except sqlite3.Error as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="The Support policy library is temporarily unavailable.",
+        ) from exc
 
     recent_activity = [
         {
@@ -863,9 +1041,243 @@ def support_overview(
         conversation_count=len(conversations),
         recent_activity=recent_activity,
         customer_lookup_state="pending_approval",
-        policy_library_state="not_configured",
-        knowledge_retrieval_state="unavailable",
+        policy_library_state=policy_overview["policy_library_state"],
+        knowledge_retrieval_state=policy_overview["knowledge_retrieval_state"],
+        approved_policy_count=policy_overview["approved_policy_count"],
     )
+
+
+def _support_policy_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, PolicyDocumentNotFoundError):
+        return HTTPException(
+            status_code=404,
+            detail="The requested policy document was not found.",
+        )
+    if isinstance(exc, DuplicatePolicyDocumentError):
+        return HTTPException(
+            status_code=409,
+            detail="Identical policy document content is already registered.",
+        )
+    if isinstance(exc, (SupportPolicyInputError, PolicyDocumentLimitError)):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, SupportPolicyIndexError):
+        return HTTPException(
+            status_code=503,
+            detail="The approved policy index is temporarily unavailable.",
+        )
+    if isinstance(exc, sqlite3.Error):
+        return HTTPException(
+            status_code=503,
+            detail="The Support policy library is temporarily unavailable.",
+        )
+    raise exc
+
+
+def _audit_support_policy_action(
+    principal: AuthenticatedPrincipal,
+    action: str,
+    *,
+    status: str = "completed",
+) -> None:
+    emit_audit(make_event(
+        f"support_policy_document_{action}",
+        request_id=str(uuid.uuid4()),
+        status=status,
+        resource_type="support_policy_library",
+        resource_name="approved_policy_collection",
+        action=action,
+        metadata={"actor_id": principal.actor_id},
+    ))
+
+
+@app.get(
+    "/api/v1/support/policies",
+    response_model=SupportPolicyDocumentList,
+)
+def list_support_policy_documents(
+    query: str | None = Query(default=None, max_length=100),
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportPolicyService = Depends(get_support_policy_reader_service),
+):
+    manager = "support:policy:manage" in principal.scopes
+    try:
+        documents = service.list_documents(manager=manager, query=query)
+    except sqlite3.Error as exc:
+        raise _support_policy_http_error(exc) from exc
+    return SupportPolicyDocumentList(
+        documents=documents,
+        manager_mode=manager,
+    )
+
+
+@app.get(
+    "/api/v1/support/policies/search",
+    response_model=SupportPolicySearchResponse,
+)
+def search_support_policy_documents(
+    query: str = Query(min_length=1, max_length=MAX_QUERY_LENGTH),
+    top_k: int = Query(default=3, ge=1, le=10),
+    document_id: str | None = Query(default=None, max_length=64),
+    _principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportPolicyService = Depends(get_support_policy_reader_service),
+):
+    try:
+        results = service.search(query, top_k=top_k, document_id=document_id)
+    except (SupportPolicyInputError, SupportPolicyIndexError, sqlite3.Error) as exc:
+        raise _support_policy_http_error(exc) from exc
+    return SupportPolicySearchResponse(results=results)
+
+
+@app.get(
+    "/api/v1/support/policies/{document_id}",
+    response_model=SupportPolicyDocumentDetail,
+)
+def get_support_policy_document(
+    document_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportPolicyService = Depends(get_support_policy_reader_service),
+):
+    manager = "support:policy:manage" in principal.scopes
+    try:
+        return SupportPolicyDocumentDetail(
+            **service.get_document(document_id, manager=manager)
+        )
+    except (PolicyDocumentNotFoundError, sqlite3.Error) as exc:
+        raise _support_policy_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/policies",
+    response_model=SupportPolicyManagementResponse,
+    status_code=201,
+)
+def upload_support_policy_document(
+    payload: SupportPolicyUploadRequest,
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+    service: SupportPolicyService = Depends(get_support_policy_manager_service),
+):
+    try:
+        document = service.upload(
+            filename=payload.filename,
+            title=payload.title,
+            version=payload.version,
+            content=payload.content,
+        )
+    except (
+        SupportPolicyInputError,
+        DuplicatePolicyDocumentError,
+        PolicyDocumentLimitError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_policy_http_error(exc) from exc
+    _audit_support_policy_action(principal, "uploaded")
+    return SupportPolicyManagementResponse(document=document)
+
+
+@app.put(
+    "/api/v1/support/policies/{document_id}",
+    response_model=SupportPolicyManagementResponse,
+)
+def replace_support_policy_document(
+    document_id: str,
+    payload: SupportPolicyUploadRequest,
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+    service: SupportPolicyService = Depends(get_support_policy_manager_service),
+):
+    try:
+        document = service.replace(
+            document_id,
+            filename=payload.filename,
+            title=payload.title,
+            version=payload.version,
+            content=payload.content,
+        )
+    except (
+        SupportPolicyInputError,
+        DuplicatePolicyDocumentError,
+        PolicyDocumentNotFoundError,
+        SupportPolicyIndexError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_policy_http_error(exc) from exc
+    _audit_support_policy_action(principal, "replaced")
+    return SupportPolicyManagementResponse(document=document)
+
+
+@app.post(
+    "/api/v1/support/policies/{document_id}/approve",
+    response_model=SupportPolicyManagementResponse,
+)
+def approve_support_policy_document(
+    document_id: str,
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+    service: SupportPolicyService = Depends(get_support_policy_manager_service),
+):
+    try:
+        document = service.approve(
+            document_id,
+            approved_by=principal.identity_key,
+        )
+    except (
+        PolicyDocumentNotFoundError,
+        SupportPolicyIndexError,
+        sqlite3.Error,
+    ) as exc:
+        _audit_support_policy_action(principal, "approval_failed", status="failed")
+        raise _support_policy_http_error(exc) from exc
+    _audit_support_policy_action(principal, "approved")
+    return SupportPolicyManagementResponse(document=document)
+
+
+@app.post(
+    "/api/v1/support/policies/{document_id}/reindex",
+    response_model=SupportPolicyManagementResponse,
+)
+def reindex_support_policy_document(
+    document_id: str,
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+    service: SupportPolicyService = Depends(get_support_policy_manager_service),
+):
+    try:
+        document = service.manager_reindex(document_id)
+    except (
+        PolicyDocumentNotFoundError,
+        SupportPolicyInputError,
+        SupportPolicyIndexError,
+        sqlite3.Error,
+    ) as exc:
+        _audit_support_policy_action(principal, "reindex_failed", status="failed")
+        raise _support_policy_http_error(exc) from exc
+    _audit_support_policy_action(principal, "reindexed")
+    return SupportPolicyManagementResponse(document=document)
+
+
+@app.delete(
+    "/api/v1/support/policies/{document_id}",
+    status_code=204,
+)
+def delete_support_policy_document(
+    document_id: str,
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_policy_manager_principal
+    ),
+    service: SupportPolicyService = Depends(get_support_policy_manager_service),
+):
+    try:
+        service.delete(document_id)
+    except (PolicyDocumentNotFoundError, SupportPolicyIndexError, sqlite3.Error) as exc:
+        _audit_support_policy_action(principal, "deletion_failed", status="failed")
+        raise _support_policy_http_error(exc) from exc
+    _audit_support_policy_action(principal, "deleted")
+    return Response(status_code=204)
 
 
 @app.post("/api/v1/agent/run", response_model=LegacyAgentRunResponse)

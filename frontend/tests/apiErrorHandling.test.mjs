@@ -223,6 +223,7 @@ test('Support overview uses its dedicated safe API response', async () => {
   const originalFetch = globalThis.fetch
   const expected = {
     conversation_count: 2,
+    approved_policy_count: 0,
     recent_activity: [{
       title: 'Internal policy question',
       updated_at: '2026-12-08T10:05:00+00:00',
@@ -241,6 +242,97 @@ test('Support overview uses its dedicated safe API response', async () => {
     assert.deepEqual(await getSupportOverview(), expected)
   } finally {
     globalThis.fetch = originalFetch
+  }
+})
+
+test('Support chat accepts only well-formed grounded citations', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  globalThis.fetch = async (url) => {
+    assert.equal(new URL(url).pathname, '/api/v1/support/chat')
+    return apiResponse(200, {
+      request_id: 'support-request-1',
+      success: true,
+      status: 'grounded',
+      output: 'The policy requires identity verification.',
+      citations: [{
+        document_id: 'policy-1',
+        title: 'Identity Policy',
+        version: '2',
+        section: 'Verification',
+        page_number: null,
+      }],
+    })
+  }
+  globalThis.window = { dispatchEvent() {} }
+  try {
+    const { supportChat } = await apiPromise
+    const result = await supportChat('What verification is required?')
+    assert.equal(result.status, 'grounded')
+    assert.equal(result.citations[0].title, 'Identity Policy')
+    assert.equal(result.citations[0].page_number, null)
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
+test('malformed Support citation contracts reject raw server details', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  globalThis.fetch = async () => apiResponse(200, {
+    request_id: 'support-request-2',
+    success: true,
+    status: 'grounded',
+    output: 'Potentially untrusted answer text.',
+    citations: [{
+      document_id: 'policy-2',
+      title: 'Internal private title',
+      version: '1',
+      section: 'Overview',
+      page_number: 'not-a-page',
+      traceback: 'private server exception detail',
+    }],
+  })
+  globalThis.window = { dispatchEvent() {} }
+  try {
+    const { supportChat } = await apiPromise
+    await assert.rejects(
+      supportChat('Show policy source'),
+      (error) => {
+        assert.equal(error.kind, 'malformed_response')
+        assert.doesNotMatch(error.message, /private|traceback/i)
+        return true
+      },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  }
+})
+
+test('Support chat accepts a no-evidence response without citations', async () => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  globalThis.fetch = async () => apiResponse(200, {
+    request_id: 'support-request-3',
+    success: true,
+    status: 'no_evidence',
+    output: 'I cannot establish an answer from the currently available approved policy documents.',
+    citations: [],
+  })
+  globalThis.window = { dispatchEvent() {} }
+  try {
+    const { supportChat } = await apiPromise
+    const result = await supportChat('What is the policy?')
+    assert.equal(result.status, 'no_evidence')
+    assert.deepEqual(result.citations, [])
+  } finally {
+    globalThis.fetch = originalFetch
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
   }
 })
 
