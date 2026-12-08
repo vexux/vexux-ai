@@ -121,8 +121,47 @@ def get_investigator_principal(
     principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
 ) -> AuthenticatedPrincipal:
     """Require the investigator capability before route dependencies execute."""
+    principal.require_actor("investigator")
     principal.require_scope("fraud:investigator")
     return principal
+
+
+def get_support_principal(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+) -> AuthenticatedPrincipal:
+    """Require the dedicated Support capability before route dependencies execute."""
+    principal.require_actor("support_user")
+    principal.require_scope("fraud:support")
+    return principal
+
+
+def _require_conversation_scope(
+    principal: AuthenticatedPrincipal,
+    action: str,
+) -> AuthenticatedPrincipal:
+    if principal.actor_id == "support_user":
+        principal.require_scope("fraud:support")
+        principal.require_scope(f"support:conversation:{action}")
+    elif principal.actor_id == "investigator":
+        principal.require_scope("fraud:investigator")
+        principal.require_scope(f"fraud:conversation:{action}")
+    else:
+        raise HTTPException(status_code=403, detail="Access is not authorized.")
+    return principal
+
+
+def get_conversation_read_principal(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+) -> AuthenticatedPrincipal:
+    """Authorize conversation reads before the conversation store is resolved."""
+    return _require_conversation_scope(principal, "read")
+
+
+def get_conversation_write_principal(
+    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+) -> AuthenticatedPrincipal:
+    """Authorize conversation writes before the conversation store is resolved."""
+    return _require_conversation_scope(principal, "write")
 
 
 def get_status_principal(

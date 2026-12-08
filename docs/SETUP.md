@@ -100,9 +100,12 @@ The accounts are synthetic:
 
 - Admin: investigator role, global access to synthetic customer IDs, dashboard
   and audit-read scopes, plus private conversation history.
-- Support: status-read, general conversation, and approved policy-reference
-  access. Customer-specific fraud evidence, dashboard data, and investigation
-  workflows remain restricted.
+- Support: Support-only chat access, status-read, and private conversation
+  history. Support has no investigator scope; customer-specific fraud
+  evidence, dashboard data, and investigation workflows remain restricted.
+  The Support chat route currently returns a clear notice that responses are
+  unavailable until an approved policy reference corpus is configured. It
+  does not invoke a model or retrieve policy/customer data.
 
 Sessions are opaque, random, server-side in-memory records with a configurable
 expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
@@ -123,6 +126,13 @@ preserved. Existing unowned browser `localStorage` conversations are not
 imported because they have no trustworthy owner identity. A conversation that
 is deleted while a request is running cannot be recreated by that request's
 later response.
+
+Conversation access is role-specific: Support requires
+`support:conversation:read` and `support:conversation:write`; investigators
+require `fraud:conversation:read` and `fraud:conversation:write`. Both roles
+continue to use the same authenticated-subject owner digest and per-owner
+database filters; neither scope pair permits access to another subject's
+history.
 
 The frontend login page lists configured usernames and synthetic permission
 descriptions, but never contains or displays passwords. When demo mode is off,
@@ -391,8 +401,13 @@ Running the API without demo mode or upstream identity exposes only public
 health/readiness endpoints; protected routes return 401.
 
 The API maps the trusted scopes `fraud:investigator` and `fraud:support` to
-the existing fraud policy actors. Each customer-specific request also requires
-`fraud:customer:C####` for every requested customer, or the deliberately
+distinct actors. Investigator-only routes require both the investigator actor
+and `fraud:investigator`; Support cannot satisfy those dependencies. General
+Support chat uses `POST /api/v1/support/chat` and requires the Support actor
+and `fraud:support`. This route currently returns an explicit no-approved-
+corpus notice without invoking a model, RAG, database, or fraud capability.
+Customer-specific reads remain restricted to investigator paths and require
+`fraud:customer:C####` for each requested customer, or the deliberately
 privileged `fraud:customer:*` scope. The Orchestrator API requires the global
 customer scope because its delegated execution boundary does not yet propagate
 customer-scoped claims. Dashboard aggregates require investigator role plus

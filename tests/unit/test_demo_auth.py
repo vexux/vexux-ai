@@ -163,6 +163,22 @@ def test_login_sets_http_only_session_and_returns_synthetic_user_without_hash(de
     assert current.json()["user"]["username"] == "admin"
 
 
+def test_synthetic_support_identity_has_only_support_capabilities(demo_environment):
+    client = _client()
+    response = _login(client, "support", PASSWORDS["support"])
+
+    assert response.status_code == 200
+    user = response.json()["user"]
+    assert user["role"] == "support"
+    assert user["security_role"] == "support"
+    assert "fraud:support" in user["scopes"]
+    assert "fraud:investigator" not in user["scopes"]
+    assert "support:conversation:read" in user["scopes"]
+    assert "support:conversation:write" in user["scopes"]
+    assert "fraud:conversation:read" not in user["scopes"]
+    assert "fraud:conversation:write" not in user["scopes"]
+
+
 @pytest.mark.parametrize(
     ("username", "password"),
     [
@@ -432,7 +448,7 @@ def test_admin_dashboard_scope_is_authorized_before_data_access(
     assert response.status_code == 200
 
 
-def test_support_can_use_general_policy_access_but_not_customer_data(
+def test_support_uses_separate_chat_route_without_investigator_access(
     demo_environment, monkeypatch
 ):
     client = _client()
@@ -455,12 +471,11 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
     response = client.post(
         "/api/v1/agent/run",
         headers=_csrf_headers(client),
-        json={"query": "Investigate C1001"},
+        json={"query": "What is the general investigation procedure?"},
     )
 
     assert response.status_code == 403
-    assert response.json()["detail"]["failure"]["category"] == "authorization"
-    assert response.json()["detail"]["failure"]["request_id"] == response.json()["detail"]["request_id"]
+    assert response.json()["detail"] == "Access is not authorized."
     assert agent_calls == []
     assert sqlite_calls == []
 
@@ -470,18 +485,46 @@ def test_support_can_use_general_policy_access_but_not_customer_data(
         json={"query": "Show transactions for customer C1001"},
     )
     assert fraud_response.status_code == 403
-    assert fraud_response.json()["detail"]["failure"]["category"] == "authorization"
-    assert fraud_response.json()["detail"]["failure"]["request_id"] == fraud_response.json()["detail"]["request_id"]
+    assert fraud_response.json()["detail"] == "Access is not authorized."
+    assert agent_calls == []
+    assert sqlite_calls == []
+
+    orchestrator_calls = []
+    monkeypatch.setattr(
+        "api.main.get_orchestrator",
+        lambda: orchestrator_calls.append("orchestrator"),
+    )
+    orchestrator_response = client.post(
+        "/api/v1/orchestrator/run",
+        headers=_csrf_headers(client),
+        json={"query": "General guidance"},
+    )
+    trace_response = client.get("/api/v1/orchestrator/request-1/trace")
+    assert orchestrator_response.status_code == 403
+    assert trace_response.status_code == 403
+    assert orchestrator_calls == []
     assert agent_calls == []
     assert sqlite_calls == []
 
     policy_query = client.post(
-        "/api/v1/agent/run",
+        "/api/v1/support/chat",
         headers=_csrf_headers(client),
         json={"query": "What does the shared-device investigation policy recommend?"},
     )
     assert policy_query.status_code == 200
-    assert len(agent_calls) == 1
+    assert policy_query.json()["success"] is False
+    assert "approved policy reference corpus" in policy_query.json()["output"]
+    assert agent_calls == []
+    assert sqlite_calls == []
+
+    customer_query = client.post(
+        "/api/v1/support/chat",
+        headers=_csrf_headers(client),
+        json={"query": "Show transactions for customer C1001"},
+    )
+    assert customer_query.status_code == 403
+    assert agent_calls == []
+    assert sqlite_calls == []
 
     dashboard = client.get("/api/v1/dashboard/overview")
     assert dashboard.status_code == 403

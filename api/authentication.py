@@ -164,11 +164,10 @@ def _configured_accounts(config: AuthConfig) -> tuple[DemoAccount, ...]:
                 "Synthetic Support",
                 "support",
                 (
-                    "fraud:investigator",
                     "fraud:support",
                     "fraud:status:read",
-                    "fraud:conversation:read",
-                    "fraud:conversation:write",
+                    "support:conversation:read",
+                    "support:conversation:write",
                 ),
             ),
         )
@@ -265,7 +264,11 @@ def clear_demo_sessions() -> None:
 
 def session_public_payload(session: DemoSession) -> dict[str, Any]:
     security_role = (
-        "investigator" if "fraud:investigator" in session.scopes else "support"
+        "support"
+        if "fraud:support" in session.scopes
+        else "investigator"
+        if "fraud:investigator" in session.scopes
+        else "support"
     )
     return {
         "username": session.username,

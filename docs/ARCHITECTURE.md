@@ -218,13 +218,22 @@ The explicit local demo mode populates that ASGI identity from an expiring
 server-side session; it does not add a production identity provider. Legacy
 request-body `user_id` is ignored for authorization.
 
-Fraud API principals require `fraud:investigator` or `fraud:support` and
-customer scope `fraud:customer:C####` for each requested customer, or the
-deliberately privileged `fraud:customer:*` scope. The Orchestrator API requires
-global customer scope because its delegated execution boundary does not yet
-propagate customer-scoped claims. Dashboard aggregates and orchestration traces
-additionally require `fraud:dashboard:read` and `fraud:audit:read`,
-respectively, and the investigator role.
+Investigator-only API routes require both the investigator actor and
+`fraud:investigator`; Support principals cannot satisfy this dependency.
+`POST /api/v1/support/chat` has an explicit Support dependency requiring
+`fraud:support` and performs no model or data-source access while the
+authoritative policy corpus remains unapproved. Customer reads require an
+investigator principal plus `fraud:customer:C####` for each requested customer,
+or the deliberately privileged `fraud:customer:*` scope. The Orchestrator API
+requires global customer scope because its delegated execution boundary does
+not yet propagate customer-scoped claims. Dashboard aggregates and
+orchestration traces additionally require `fraud:dashboard:read` and
+`fraud:audit:read`, respectively, and the investigator role.
+
+Conversation reads and writes use distinct role scopes:
+`support:conversation:read/write` for Support and
+`fraud:conversation:read/write` for investigators. The authenticated-subject
+owner digest and database per-owner filters remain shared and unchanged.
 
 `GET /health` is a process liveness check. `GET /ready` validates the centralized
 configuration without making model or network calls. `/api/v1/status` and

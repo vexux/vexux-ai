@@ -59,8 +59,21 @@ this identity only when `VEXUX_AUTH_MODE=demo` is enabled in a local
 environment; it is not a production identity provider. Missing identity
 returns 401, and missing role, customer, dashboard, or audit scopes return 403.
 The body `user_id` is accepted for request compatibility but never selects the
-security actor. Customer reads
-require `fraud:investigator` or `fraud:support` and either a scope such as
+security actor. Investigator routes require the investigator actor and
+`fraud:investigator`; a Support principal cannot satisfy that dependency.
+Support chat uses `POST /api/v1/support/chat` and requires the Support actor and
+`fraud:support`. Until an authoritative policy corpus is approved and
+configured, this endpoint returns a no-corpus notice and does not invoke a
+model or retrieve any reference, customer, transaction, account, alert, risk,
+investigation, or graph data.
+
+Conversation authorization is split by role. Support uses
+`support:conversation:read` and `support:conversation:write`; investigators use
+`fraud:conversation:read` and `fraud:conversation:write`. Both roles preserve
+the authenticated-subject ownership digest and per-owner database filtering.
+Conversation scopes do not grant customer-data access.
+
+Customer reads require an investigator principal and either a scope such as
 `fraud:customer:C1001` for every requested customer or the privileged
 `fraud:customer:*` scope. The Orchestrator API requires global customer scope.
 Dashboard and trace access additionally require investigator role plus

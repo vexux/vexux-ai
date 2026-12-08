@@ -5055,3 +5055,94 @@ Recommended Phase 1 sequence
    with source/version citations and explicit missing/conflicting evidence.
 6. Run backend and frontend regression suites, verify existing fraud
    authorization behavior, and browser-test each role before any rollout.
+
+
+Phase 1A Implementation Review: Support Identity and Authorization Separation
+=============================================================================
+Status: Implemented on a dedicated feature branch; not committed or pushed.
+Branch: feature/phase-1a-support-auth-separation
+Base: prod at c51d0d1
+
+Scope and implementation
+------------------------
+- Removed `fraud:investigator` and generic fraud-conversation scopes from the
+  synthetic Support identity. Support now receives `fraud:support`,
+  `support:conversation:read`, and `support:conversation:write`; public
+  session role classification consistently reports Support.
+- Added a dedicated Support principal and made Investigator authorization
+  require both the investigator actor and `fraud:investigator`. A Support
+  principal cannot pass Investigator-only dependencies, even if a future
+  identity token accidentally contains both role scopes.
+- Added role-specific conversation read/write authorization before resolving
+  the conversation store. Conversation owners continue to derive from the
+  authenticated subject, and storage operations retain existing per-owner
+  filtering.
+- Added the separately authorized `POST /api/v1/support/chat` boundary. It
+  rejects recognized customer-data requests and does not call investigation,
+  model, RAG, database, or graph capabilities. Until an authoritative policy
+  corpus is approved, it returns an explicit no-corpus notice rather than
+  inventing policy answers.
+- Added a dedicated Support route and workspace. Support navigation and route
+  guards do not permit entry to Investigator or dashboard pages. Removed
+  stale Support-mode UI from the Investigator workspace.
+- Updated architecture, contract, and setup documentation. No customer
+  profile/case retrieval, Loan-AI integration/data, or fraud evidence was
+  introduced. Fraud scoring and deterministic query classification were not
+  changed.
+
+Changed files
+-------------
+- `VEXUX_AUDIT_REPORT.txt`
+- `api/authentication.py`
+- `api/main.py`
+- `api/security.py`
+- `docs/ARCHITECTURE.md`
+- `docs/CONTRACTS.md`
+- `docs/SETUP.md`
+- `frontend/src/App.tsx`
+- `frontend/src/api.ts`
+- `frontend/src/components/ChatWorkspace.tsx`
+- `frontend/src/components/LoginPage.tsx`
+- `frontend/src/components/Sidebar.tsx`
+- `frontend/src/components/SupportWorkspace.tsx` (new)
+- `tests/unit/test_api_security.py`
+- `tests/unit/test_conversation_ownership.py`
+- `tests/unit/test_demo_auth.py`
+
+Verification actually executed
+------------------------------
+- Backend:
+  `.\.venv\Scripts\python.exe -m pytest -q tests\unit\test_demo_auth.py tests\unit\test_api_security.py tests\unit\test_conversation_ownership.py tests\unit\test_api.py`
+  Result: 99 passed, 469 warnings, in 22.27 seconds. Warnings are existing
+  `datetime.utcnow()` deprecations.
+- Frontend:
+  `node --test frontend\tests\*.test.mjs frontend\tests\*.test.cjs`
+  Result: 46 passed, 0 failed.
+- Production build:
+  `npm --prefix frontend run build`
+  Result: passed; `tsc -b` and Vite completed, transforming 2,149 modules.
+- Pylance workspace diagnostics initially included unrelated workspace
+  warnings. Targeted diagnostics on all changed Python source and test files
+  reported no errors. Reported items were warnings (including Pydantic
+  `.dict()` deprecations and unused injected parameters/test fixtures); no
+  Python syntax errors were reported.
+- `git diff --check`: passed.
+- No browser verification or live/production identity-provider validation was
+  performed.
+
+Security coverage and remaining limitations
+--------------------------------------------
+- Tests cover Support role/scope classification, Support precedence over an
+  accidentally co-present investigator scope, denial of Investigator-only
+  routes, the Support chat boundary, dedicated conversation read and write
+  scopes, denial before conversation-store resolution, and cross-owner
+  conversation isolation. Existing Investigator/admin route behavior is
+  covered by the focused API regression suite.
+- Substantive policy answers remain unavailable until the approved corpus and
+  retrieval boundary are supplied. Production scope issuance and real
+  identity-provider claims remain unvalidated. Customer/case access remains
+  out of scope and unimplemented.
+- Browser behavior, deployment behavior, and end-to-end testing against a
+  production identity provider remain unverified. Phase 1B and later phases
+  have not been started.
+- No commit or push was made.
