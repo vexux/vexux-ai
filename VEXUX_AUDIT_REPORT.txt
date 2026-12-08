@@ -4802,8 +4802,9 @@ Evidence and qualifications
   `7e624dfb9259641052f4623083ced9cc29d7e492`.
 - These are source-inspection findings only. External identity-provider,
   deployment, data-owner, and business-policy state were not verified.
-- No source or documentation files were changed, no tests or browser flows
-  were run, and no packages or model weights were installed or downloaded.
+- No application source files were changed during discovery; this report
+  records the findings. No tests or browser flows were run, and no packages
+  or model weights were installed or downloaded.
 
 Vexux-AI: current Support and data boundaries
 --------------------------------------------
@@ -4901,3 +4902,156 @@ Open decisions and limitations
   customer/case entitlements.
 - No implementation, test, browser, production identity, source connectivity,
   or live model validation is claimed by this Phase 0 entry.
+
+Phase 0 review feedback addendum
+===============================
+Date: 2026-12-08
+Mode: Documentation-only clarification; no application source changed.
+
+Synthetic Support security-role classification
+----------------------------------------------
+- SOURCE-CONFIRMED: `api/authentication.py:session_public_payload()` sets
+  `security_role` to `"investigator"` whenever `fraud:investigator` appears
+  in the session scopes; it selects `"support"` only when that scope is
+  absent. The synthetic Support session currently has both
+  `fraud:investigator` and `fraud:support`, so its public session payload
+  reports `security_role: "investigator"` even though its account `role` is
+  `"support"`.
+- SOURCE-CONFIRMED: This differs from `api/security.py` principal mapping,
+  which gives `fraud:support` precedence and maps the same session to actor
+  `support_user`. The public `security_role` value is therefore inconsistent
+  with the backend principal actor and must not be used as evidence that
+  Support should receive investigator access.
+
+Backend routes using `fraud:investigator`
+-----------------------------------------
+The following four routes directly depend on
+`get_investigator_principal()` in `api/main.py`. The dependency checks only
+for the `fraud:investigator` scope, which the current synthetic Support session
+has, so Support passes this dependency on all four routes. Additional checks
+then determine whether each request is permitted:
+
+- `POST /api/v1/agent/run` (`run_agent`): Support passes the dependency.
+  `_require_support_query_access()` then rejects identified customer-data
+  requests before agent execution; general policy requests can proceed under
+  the existing policy guard. Therefore this route is not a suitable
+  Support-specific route boundary on its own.
+- `POST /api/v1/orchestrator/run` (`run_orchestrator`): Support passes the
+  dependency but fails `require_global_customer_access()`, because the
+  synthetic Support identity has no `fraud:customer:*` scope. The delegated
+  orchestrator call is not reached.
+- `POST /api/v1/fraud/investigate` (`investigate_fraud`): Support passes the
+  dependency, then customer-specific requests are denied by Support query
+  policy and customer-scope checks; this does not grant Support investigation
+  access.
+- `GET /api/v1/orchestrator/{request_id}/trace`
+  (`get_orchestration_trace`): Support passes the dependency but fails the
+  explicit investigator actor check (the resolved actor is `support_user`)
+  and also lacks `fraud:audit:read`.
+
+Other related route checks:
+
+- `GET /api/v1/dashboard/overview` does not use
+  `get_investigator_principal()`; it explicitly requires actor `investigator`
+  and `fraud:dashboard:read`. Support fails both checks.
+- `GET /api/v1/status` uses the independent
+  `get_status_principal()`/`fraud:status:read` permission, which Support
+  currently has; this is a separate capability decision for the future
+  Support dashboard.
+- Conversation endpoints use authenticated-principal checks plus generic
+  `fraud:conversation:read` or `fraud:conversation:write` scopes; Support
+  currently has those generic scopes.
+
+Exact `loan-ai` reference paths
+-------------------------------
+- Policy document: `data/Untitled 2.md` (ICICI Bank Retail Loan Policy
+  Guidelines; INR/CIBIL criteria). Policy graph implementation:
+  `domain/banking/policy_graph.py`.
+- Database schema and destructive seed logic: `seed_database.py` creates the
+  `customers`, `accounts`, `loan_applications`, and application-event tables
+  and drops/recreates tables when run. The repository also lists
+  `data/banking.db` as a seeded database artifact. Neither this database nor
+  its records are to be used by Vexux.
+- RBAC: `components/policy/rbac.py` defines `UserRole.CUSTOMER` and
+  `UserRole.ADMIN`; admin has wildcard permissions. No Support role or
+  field-level Support profile contract was found there.
+- Live-agent integration test:
+  `test/core_agent/test_llm_agent_integration.py` is marked `integration` and
+  constructs/runs `create_llm_agent()`. Workflow test:
+  `test/components/test_workflow_engine.py` uses mock step handlers.
+  These paths show test intent and test structure only, not passing execution,
+  production approval, or model/data correctness.
+
+Support-specific conversation scopes and ownership
+--------------------------------------------------
+- PROPOSED (not yet implemented or approved by an identity owner): replace
+  Support's generic fraud conversation grants with a separate
+  `support:conversation:read` and `support:conversation:write` scope pair.
+  The read scope would authorize list/read operations; the write scope would
+  authorize create/update/delete operations. Do not grant these implicitly
+  from `fraud:investigator`, and do not use them to grant fraud-resource
+  access.
+- PRESERVATION REQUIREMENT: retain the existing authenticated subject as the
+  conversation owner. `api/main.py:_conversation_owner_id()` derives the
+  owner key from `principal.identity_key` (the trusted authenticated subject),
+  and `SQLiteConversationStore` scopes each operation by that owner key.
+  Keep that ownership derivation and per-operation owner filter unchanged;
+  authorize the proposed Support scopes before store access. A Support scope
+  must not permit reading or mutating another subject's conversations.
+- MIGRATION/IDENTITY DEPENDENCY: an upstream identity issuer must issue and
+  maintain the agreed Support scopes before production use. Decide whether
+  existing synthetic Support conversations should remain accessible to the
+  same subject after scope migration; no owner-key migration or cross-role
+  history-sharing behavior is approved by this discovery.
+
+Implementation-ready work vs. blocked work
+------------------------------------------
+IMPLEMENTATION-READY (can be developed without any customer source or
+unapproved policy content, after Phase 1 is authorized):
+- Correct Support's session `security_role` classification and remove the
+  frontend's dependence on `fraud:investigator` for Support navigation.
+- Establish separate Support route guards and test that Support is denied
+  investigator-only endpoints unless a specifically authorized route is used.
+  Preserve the fraud investigation/dashboard/graph denials.
+- Add Support-specific conversation scope handling and tests while retaining
+  authenticated-subject ownership. Final scope names/issuance still require
+  identity-owner confirmation before production enablement.
+- Build a role-specific Support shell with no fabricated profile values or
+  policy claims; preserve explicitly authorized independent capabilities only
+  after business confirmation.
+
+BLOCKED UNTIL APPROVAL/CONTRACT:
+- Customer-profile or Support-case retrieval, field display, masking, and
+  customer/case entitlement enforcement are blocked until an authoritative
+  profile/case source, approved interface, field allowlist, and
+  business-defined Support entitlements are provided.
+- Policy-grounded Support answers and citations are blocked until the
+  authoritative policy corpus, content owner, version/update process, and
+  approved retrieval boundary are confirmed. Current Vexux fraud documents
+  are demo-only, and the `loan-ai` policy is not an approved substitute.
+- Production Support scope issuance and any broader customer/case access are
+  blocked until the identity owner confirms claims, scope granularity, and
+  read/write permissions.
+- No Loan-AI integration, loan seed data, or loan database reuse is permitted
+  by this discovery.
+
+Recommended Phase 1 sequence
+----------------------------
+1. Obtain the profile/case source, allowed fields and masking rules, and
+   business-defined customer/case entitlements; separately obtain approval
+   and ownership details for the Support policy corpus.
+2. Agree Support identity claims, route capabilities, the proposed
+   `support:conversation:read/write` scopes, and whether status access is
+   needed. Correct the `security_role` precedence and remove investigator
+   scope as a Support routing requirement without weakening existing
+   investigator authorization.
+3. Implement separate Support route guards and the profile/case service only
+   against the approved source, with authorization before retrieval,
+   allowlisted output fields, and auditable allow/deny decisions.
+4. Preserve conversation subject ownership and add dedicated Support
+   conversation scope checks. Add tests for route isolation, ownership,
+   customer/case boundaries, field projection, and denial-before-read.
+5. Add the separate Support UI; connect policy Q&A only after corpus approval,
+   with source/version citations and explicit missing/conflicting evidence.
+6. Run backend and frontend regression suites, verify existing fraud
+   authorization behavior, and browser-test each role before any rollout.
