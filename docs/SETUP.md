@@ -102,13 +102,13 @@ The accounts are synthetic:
   and audit-read scopes, plus private conversation history.
 - Support: Support-only chat, owner-scoped dashboard overview, status-read,
   and private conversation history. The overview reports only the current
-  subject's conversation count/recent metadata and explicitly marks customer
-  lookup and policy retrieval unavailable. Support has no investigator scope;
-  customer-specific fraud evidence, fraud dashboard data, and investigation
-  workflows remain restricted. The Support chat route currently returns a
-  clear notice that responses are unavailable until an approved policy
-  reference corpus is configured; it does not invoke a model or retrieve
-  policy/customer data.
+  subject's conversation count/recent metadata and Support policy-library
+  state. Support has no investigator scope; customer-specific fraud evidence,
+  fraud dashboard data, and investigation workflows remain restricted.
+  Support chat uses approved Support policy evidence only and returns a safe
+  no-evidence response when the isolated library has no matching approved
+  content. The repository has no approved Support corpus and grants no
+  synthetic identity policy-management access.
 
 Sessions are opaque, random, server-side in-memory records with a configurable
 expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
@@ -144,6 +144,36 @@ customer records until the authoritative source, exact field allowlist,
 masking rules, and customer-level authorization contract are approved.
 Support currently retains `fraud:status:read`; access to the shared status
 page has not been removed and requires business confirmation.
+
+### Support policy library
+
+The Support policy store is separate from the Investigator RAG folders and
+uses `SUPPORT_POLICY_DB_PATH` (default
+`data/support_policy/policy_library.sqlite3`). The service accepts explicit
+`.md` and `.txt` uploads only, up to 256 KiB each and 100 documents total.
+New uploads and replacements remain pending and are excluded from retrieval
+until an authorized Support manager approves them. Only approved documents
+are indexed, searched, and used to answer Support questions. The service
+returns citations from retrieved sections and declines to answer when evidence
+is missing or below threshold. No policy documents are included or approved
+by default; do not populate this store with Investigator, demo, or unapproved
+policy material.
+
+Policy retrieval settings and defaults:
+
+| Environment variable | Default | Validation |
+|---|---:|---|
+| `SUPPORT_POLICY_DB_PATH` | `data/support_policy/policy_library.sqlite3` | Dedicated local SQLite catalog path |
+| `SUPPORT_POLICY_TOP_K` | `3` | Integer 1–10 |
+| `SUPPORT_POLICY_RELEVANCE_THRESHOLD` | `0.5` | Finite number from -1 to 1 |
+| `SUPPORT_POLICY_CHUNK_SIZE` | `600` | Integer 100–4000 characters |
+| `SUPPORT_POLICY_CHUNK_OVERLAP` | `100` | Integer 0–3999 and less than chunk size |
+
+`support:policy:manage` gates upload, replacement, approval, reindex, and
+deletion. It is not granted to either synthetic identity. A trusted identity
+provider must explicitly assign it to an authorized Support manager before
+document lifecycle operations can be used. The policy database is local
+runtime state; it is not seeded from repository documents.
 
 The frontend login page lists configured usernames and synthetic permission
 descriptions, but never contains or displays passwords. When demo mode is off,
@@ -415,8 +445,14 @@ The API maps the trusted scopes `fraud:investigator` and `fraud:support` to
 distinct actors. Investigator-only routes require both the investigator actor
 and `fraud:investigator`; Support cannot satisfy those dependencies. General
 Support chat uses `POST /api/v1/support/chat` and requires the Support actor
-and `fraud:support`. This route currently returns an explicit no-approved-
-corpus notice without invoking a model, RAG, database, or fraud capability.
+and `fraud:support`. It retrieves and answers from the isolated Support policy
+library only. Answers include citations to approved content; without relevant
+approved evidence, it returns a no-evidence response and does not invoke answer
+generation. The repository does not include an approved Support corpus, and
+the synthetic identities cannot upload or approve documents. Policy lifecycle
+routes require `support:policy:manage` as described in the Support policy
+library section above. No policy route accesses a database or capability used
+for fraud investigations.
 Customer-specific reads remain restricted to investigator paths and require
 `fraud:customer:C####` for each requested customer, or the deliberately
 privileged `fraud:customer:*` scope. The Orchestrator API requires the global

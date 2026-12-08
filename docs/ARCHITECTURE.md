@@ -237,6 +237,19 @@ not initialize or query fraud-data repositories. Customer lookup remains
 blocked until the authoritative profile source, field allowlist/masking rules,
 and per-customer entitlements are approved.
 
+Support policy retrieval is a separate application capability under
+`apps/support/policy/`, with its own SQLite document catalog and vector index.
+It accepts explicitly uploaded Markdown/plain-text documents only; it does not
+scan or import the Investigator RAG folders, fraud policies, or customer data.
+Uploads and replacements start pending, and only explicitly approved documents
+are indexed and searchable. `support:policy:manage` is required for upload,
+replacement, approval, reindex, and deletion; no synthetic identity receives
+that scope. Support chat retrieves only approved indexed evidence, returns
+structured citations, and responds with a no-evidence result when no evidence
+meets the configured relevance threshold. The repository does not contain an
+approved Support policy corpus, so a local empty library cannot produce
+policy-grounded answers until an authorized manager configures one.
+
 Conversation reads and writes use distinct role scopes:
 `support:conversation:read/write` for Support and
 `fraud:conversation:read/write` for investigators. The authenticated-subject

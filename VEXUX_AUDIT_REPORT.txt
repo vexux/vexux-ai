@@ -5462,3 +5462,133 @@ Status and limits
   durable audit sink was validated.
 - Implementation commit `6e9fee90e8ef6ab23b1e38b68123fe733374850d` is local
   on `prod`; no changes were pushed to `origin`.
+
+
+Vexux-AI Phase 2: Support Policy Library and Grounded Assistant
+===============================================================
+Date: 2026-12-08
+Branch: `prod`
+Status: Implemented and locally verified; not pushed
+
+Scope and implementation
+------------------------
+- Added a Support-only policy catalog and retrieval service under
+  `apps/support/policy/`, backed by a dedicated SQLite database at
+  `SUPPORT_POLICY_DB_PATH` (default
+  `data/support_policy/policy_library.sqlite3`).
+- Only explicitly uploaded Markdown (`.md`) and plain-text (`.txt`) content is
+  accepted. Uploads are size/count limited, deduplicated by content digest,
+  and start pending. Replacements revoke approval and require reapproval.
+- Search and answer retrieval use only approved, indexed Support documents.
+  The Support index does not scan or reuse the Investigator corpus, fraud
+  policy documents, customer records, or seeded data.
+- Added Support-only policy list/detail/search endpoints and manager-only
+  upload, replace, approve, reindex, and delete endpoints. The manager
+  dependency requires `support:policy:manage` in addition to the Support
+  principal. No synthetic Support or Admin identity receives this scope.
+- Reworked Support chat to retrieve approved evidence, generate answers through
+  the configured `ModelGateway`, include structured source citations, and
+  return a safe no-evidence response when no evidence meets the configured
+  threshold. Retrieval and answer-generation failures are returned as
+  controlled errors and audited without exception details.
+- Added Support library UI, search, approved document details, citations in
+  assistant responses and persisted conversation messages, and scope-gated
+  manager controls. The dashboard now reports actual approved-document count
+  and library/retrieval state.
+- Added validated settings for the dedicated policy database, result count,
+  relevance threshold, chunk size, and overlap. Updated architecture, API
+  contract, setup, and permission documentation.
+- No real approved policy files were created, imported, or indexed; tests used
+  isolated temporary policy fixtures only. No customer lookup, Loan-AI
+  integration, Phase 1B, or later workflow was implemented.
+
+Security and operational boundaries
+-----------------------------------
+- Pending or unapproved documents are neither searchable nor visible to
+  ordinary Support users; replacements lose approval.
+- Customer-specific Support requests are rejected before the policy service is
+  resolved. Support still cannot invoke Investigator-only APIs or read
+  customer, transaction, account, balance, alert, risk, investigation, or graph
+  data.
+- Lifecycle operations require the explicit manager scope; its assignment to
+  real identities is intentionally left to approved identity configuration.
+- An authoritative Support policy corpus has not been approved or provided.
+  The local catalog therefore remains empty and the assistant has no evidence
+  from which to produce a grounded policy answer.
+- `MODEL_PROVIDER=fake` remains unsuitable for substantive grounded answers.
+  No live model inference or embedding-model load was performed. No packages
+  were installed and no model weights were downloaded.
+
+Verification actually performed
+-------------------------------
+- Frontend tests:
+  `node --test frontend/tests/*.test.mjs` — **38 passed, 0 failed** after the
+  final Support API-contract tests were added.
+  `node --test frontend/tests/*.test.cjs` — **13 passed, 0 failed**, including
+  Support citation persistence/restore.
+- Frontend production build:
+  `npm --prefix frontend run build` — **passed** (`tsc -b` and Vite production
+  bundle completed).
+- Focused backend tests:
+  `.\.venv\Scripts\python.exe -m pytest -q tests\unit\test_support_policy.py tests\unit\test_support_policy_api.py tests\unit\test_demo_auth.py tests\unit\test_config.py tests\unit\test_qwen3_composition.py --deselect=tests/unit/test_config.py::test_dotenv_mistral_configuration_selects_mistral_provider`
+  — **84 passed, 1 deselected**. The deselected Mistral configuration case
+  requires the absent optional `mistralai` package.
+- Available backend suite:
+  `.\.venv\Scripts\python.exe -m pytest -q --ignore=tests/unit/test_mistral_provider.py --ignore=tests/unit/test_training_pipeline.py --deselect=tests/unit/test_config.py::test_dotenv_mistral_configuration_selects_mistral_provider`
+  — **739 passed, 1 skipped, 1 deselected**.
+- Unfiltered backend suite:
+  `.\.venv\Scripts\python.exe -m pytest -q` — **collection blocked** by
+  `ModuleNotFoundError: mistralai` in `tests/unit/test_mistral_provider.py`
+  and `ModuleNotFoundError: datasets` in
+  `tests/unit/test_training_pipeline.py`. Neither package was installed.
+- Deterministic evaluation:
+  `.\.venv\Scripts\python.exe -m evaluation` — **44/44 scenarios passed**.
+- `git diff --check` — **passed**.
+- Pylance syntax checks reported no syntax errors in the new policy service or
+  store. Changed API/config/test files have no new error diagnostics. The
+  workspace also reports an existing unrelated undefined `DelegationPlanner`
+  diagnostic in the pre-existing autonomous-delegation branch of
+  `core/composition.py`; this Phase 2 work did not alter that branch.
+- Browser verification and live inference were **not performed**. Frontend
+  results are automated Node tests and a production build, not browser evidence.
+
+Files changed
+-------------
+- New backend: `apps/support/__init__.py`,
+  `apps/support/policy/__init__.py`,
+  `apps/support/policy/store.py`,
+  `apps/support/policy/service.py`.
+- Backend: `api/main.py`, `api/security.py`, `core/config.py`,
+  `core/composition.py`.
+- Frontend: `frontend/src/App.tsx`, `frontend/src/api.ts`,
+  `frontend/src/conversationState.ts`, `frontend/src/types.ts`,
+  `frontend/src/components/Sidebar.tsx`,
+  `frontend/src/components/SupportDashboard.tsx`,
+  `frontend/src/components/SupportWorkspace.tsx`,
+  `frontend/src/components/SupportPolicyLibrary.tsx`.
+- Tests: `tests/unit/test_config.py`, `tests/unit/test_demo_auth.py`,
+  `tests/unit/test_support_policy.py`,
+  `tests/unit/test_support_policy_api.py`,
+  `frontend/tests/apiErrorHandling.test.mjs`,
+  `frontend/tests/conversationState.test.cjs`.
+- Documentation: `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md`,
+  `docs/SETUP.md`, and this report.
+
+Remaining approvals and limitations
+------------------------------------
+1. Provide and approve the authoritative Support policy corpus and define its
+   owner, update process, and approval responsibility.
+2. Grant `support:policy:manage` only through an approved trusted identity
+   configuration; synthetic identities intentionally remain unable to manage
+   policy documents.
+3. Validate retrieval quality, local embedding availability, and grounded
+   answers using approved policy content and an explicitly configured real
+   model provider before operational use.
+4. Browser verification remains incomplete; no local authenticated browser
+   scenarios were exercised.
+5. Full unfiltered backend testing remains blocked by the two absent optional
+   dependencies listed above.
+
+Implementation commit `251fe3e` is on local `prod`. The documentation and this
+report are included in a separate local commit. No changes were pushed to
+`origin`.

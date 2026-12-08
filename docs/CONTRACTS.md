@@ -62,10 +62,32 @@ The body `user_id` is accepted for request compatibility but never selects the
 security actor. Investigator routes require the investigator actor and
 `fraud:investigator`; a Support principal cannot satisfy that dependency.
 Support chat uses `POST /api/v1/support/chat` and requires the Support actor and
-`fraud:support`. Until an authoritative policy corpus is approved and
-configured, this endpoint returns a no-corpus notice and does not invoke a
-model or retrieve any reference, customer, transaction, account, alert, risk,
-investigation, or graph data.
+`fraud:support`. The Support policy catalog is isolated from Investigator RAG:
+only explicitly uploaded Markdown/plain-text documents can enter it, each
+upload/replacement is pending by default, and only approved/indexed content is
+retrieved for answers. Chat responses use the `grounded` or `no_evidence`
+status and include structured citations; when no approved evidence is
+available, the service returns a safe no-evidence response without generating
+an answer. The catalog does not retrieve customer, transaction, account,
+alert, risk, investigation, or graph data. No approved Support policy corpus
+or synthetic policy-manager identity is currently configured.
+
+Support policy routes are:
+
+| Route | Authorization | Purpose |
+|---|---|---|
+| `GET /api/v1/support/policies` | Support + `fraud:support` | List approved document metadata; policy managers may include pending metadata |
+| `GET /api/v1/support/policies/search` | Support + `fraud:support` | Search approved/indexed policy evidence only |
+| `GET /api/v1/support/policies/{document_id}` | Support + `fraud:support` | Read approved document content; managers may inspect pending documents |
+| `POST /api/v1/support/policies` | Support + `support:policy:manage` | Upload `.md`/`.txt`; starts pending |
+| `PUT /api/v1/support/policies/{document_id}` | Support + `support:policy:manage` | Replace content; revokes approval and requires reapproval |
+| `POST /api/v1/support/policies/{document_id}/approve` | Support + `support:policy:manage` | Approve and index a document |
+| `POST /api/v1/support/policies/{document_id}/reindex` | Support + `support:policy:manage` | Rebuild the approved Support index |
+| `DELETE /api/v1/support/policies/{document_id}` | Support + `support:policy:manage` | Remove a document and rebuild the index |
+
+`support:policy:manage` is not granted to the synthetic Support or Admin
+identities. External identity configuration must explicitly grant it to an
+authorized Support manager before lifecycle controls are available.
 
 `GET /api/v1/support/overview` is a Support-only dashboard endpoint. It requires
 `fraud:support` and `support:conversation:read`, and returns only a count and
@@ -85,7 +107,9 @@ Conversation scopes do not grant customer-data access.
 | Surface | Principal and scope | Current behavior |
 |---|---|---|
 | Support overview | Support + `support:conversation:read` | Own-conversation metadata and explicit blocked/unavailable feature states |
-| Support chat | Support + `fraud:support` | No-corpus notice; no model or retrieval access |
+| Support chat | Support + `fraud:support` | Grounded answer with citations or safe no-evidence response using approved Support documents only |
+| Support policy reads/search | Support + `fraud:support` | Approved catalog content only; pending documents are hidden from ordinary Support |
+| Support policy management | Support + `support:policy:manage` | Upload/replacement starts pending; approval/reindex/delete audited; scope not assigned to synthetic identities |
 | Support conversations | Support + `support:conversation:read/write` | Subject-owned conversation history |
 | Shared system status | Authenticated subject + `fraud:status:read` | Support currently has this scope; business confirmation is pending |
 | Support customer lookup | None | Not implemented; approval decisions remain blocking |
