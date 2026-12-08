@@ -5298,3 +5298,167 @@ Remaining decisions and limitations
   were made to `prod`. No PR was opened or merged.
 - Final verification was recorded from feature branch commit
   `a6c9c0e39cc57f498d8b30e1f926d3f23611e2c6`; `prod` remains at `c51d0d1`.
+
+
+Phase 1 Completion: Support Workspace and Restricted Customer Access
+====================================================================
+Date: 2026-12-08
+Branch: prod
+Phase 1A implementation commit: 6e9fee90e8ef6ab23b1e38b68123fe733374850d
+Push status: not pushed
+
+Production-state audit
+----------------------
+- Confirmed work was performed on the existing `prod` branch. The checkout
+  was clean before this Phase 1 work; the code commit above is now one commit
+  ahead of `origin/prod`.
+- Phase 1A role separation, Support-only chat and conversation authorization,
+  authenticated-subject ownership filtering, and Investigator/Admin route
+  guards were present in source and regression tests.
+- The existing customer records come from the synthetic fraud-investigation
+  SQLite source, not an approved Support customer-profile system. The schema
+  includes prohibited fraud, transaction, risk, alert, device, graph, and
+  investigation data, and does not establish an approved Support contact
+  profile. No customer lookup service or endpoint was implemented.
+- No approved Support case/assignment model or customer-level entitlement
+  mapping was found. The fraud database must not be used as a substitute.
+- Support's synthetic identity currently retains `fraud:status:read` in
+  addition to `fraud:support`, `support:conversation:read`, and
+  `support:conversation:write`. This work did not remove or expand that
+  scope. Access to the shared status page, which reports fraud-source
+  availability, requires explicit business confirmation.
+
+Implemented in Phase 1
+----------------------
+- Added `GET /api/v1/support/overview`, requiring the Support principal and
+  `support:conversation:read`. The response contains only the authenticated
+  subject's conversation count and up to five recent non-empty conversation
+  titles/timestamps, plus explicit states for pending customer lookup,
+  unconfigured policy documents, and unavailable knowledge retrieval.
+- The overview uses the existing per-owner conversation query and does not
+  resolve the fraud repository, Investigator agent, orchestrator, or graph
+  services. It returns no messages or customer data. Empty auto-created
+  conversations count toward the total but are omitted from recent activity.
+- Added a Support dashboard at `/support`, with links to the existing Support
+  assistant and the existing status page only when the current identity has
+  `fraud:status:read`. Customer Lookup and Policy Library are clearly shown as
+  unavailable rather than simulated or populated with invented data.
+- The Sidebar routes Support conversations to `/support/assistant` and gives
+  an empty default Support conversation a Support-specific display label
+  without rewriting stored conversation data.
+- Added audit events for authenticated HTTP authorization denials, demo
+  session origin/CSRF failures, conversation-owner misses, and successful
+  overview access. Denial records contain generic role/route/method/reason
+  metadata only; they do not include request bodies or customer/conversation
+  IDs. Existing audit event storage is in-memory/best-effort and is not a
+  durable compliance audit store.
+- Updated architecture, API contract, and setup documentation. The existing
+  Phase 1A and historical audit entries above remain intact.
+
+Browser verification (real local application)
+----------------------------------------------
+- Ran the local frontend at `http://127.0.0.1:5176` against the isolated
+  backend at `http://127.0.0.1:18011`, using synthetic demo authentication
+  and `MODEL_PROVIDER=fake`. Browser actions exercised the running frontend
+  and its real local API; navigation was not mocked.
+- Support login/default route and dashboard rendering: **PASS**; Support
+  landed at `/support`.
+- Support conversation create/list/rename/delete: **PASS**; operations used
+  the local UI and API, and deleting the final conversation produced a fresh
+  empty conversation.
+- Policy Assistant no-corpus response: **PASS**; the UI displayed the
+  explicit approved-corpus-unavailable notice.
+- Customer-specific request denial: **PASS**; “Summarize transaction
+  history” was denied with HTTP 403 and a safe generic UI message.
+- Direct Support navigation to `/investigator` and `/dashboard`: **PASS**;
+  both redirected to `/support`.
+- Investigator/Admin login and default route: **PASS**; the local Admin
+  identity landed at `/dashboard`.
+- Existing Investigator workflow: **PASS**; a local synthetic investigation
+  completed and showed deterministic risk/evidence output.
+- Investigator conversation create/list/rename/delete: **PASS**.
+- Owner isolation: **PASS**; Support-owned conversations were absent from the
+  Investigator list and direct cross-owner reads returned HTTP 404.
+- Direct protected API checks as Support: `POST /api/v1/agent/run`,
+  `POST /api/v1/orchestrator/run`, `POST /api/v1/fraud/investigate`,
+  `GET /api/v1/dashboard/overview`, and
+  `GET /api/v1/orchestrator/request-1/trace` returned HTTP 403.
+  `GET /api/v1/conversations` returned only Support-owned history.
+  `GET /api/v1/status` returned HTTP 200 under the retained
+  `fraud:status:read` scope.
+- The local OpenAPI document exposed no separate customer-profile,
+  transaction, balance, risk-score, alert, or graph API routes. These browser
+  results are local synthetic-demo evidence only; real identity-provider and
+  deployed-environment behavior were not tested.
+
+Verification commands and outcomes
+----------------------------------
+- Focused backend authorization/dashboard suite:
+  `.\.venv\Scripts\python.exe -m pytest -q tests\unit\test_demo_auth.py tests\unit\test_conversation_ownership.py tests\unit\test_api_security.py`
+  Result: **65 passed**, 36 existing `datetime.utcnow()` deprecation
+  warnings, in 11.86 seconds.
+- Full backend suite:
+  `.\.venv\Scripts\python.exe -m pytest -q`
+  Result: collection stopped with two missing dependencies:
+  `mistralai` (needed by `tests/unit/test_mistral_provider.py`) and
+  `datasets` (needed by `tests/unit/test_training_pipeline.py`). One existing
+  test module was skipped. No packages were installed.
+- Frontend tests:
+  `node --test frontend\tests\*.test.mjs frontend\tests\*.test.cjs`
+  Result: **47 passed, 0 failed**.
+- Production build:
+  `npm --prefix frontend run build`
+  Result: **passed**; TypeScript build and Vite completed, transforming 2,150
+  modules.
+- Deterministic evaluation:
+  `.\.venv\Scripts\python.exe -m evaluation`
+  Result: **44 passed, 0 failed** (100%).
+- Python syntax checks via Pylance for `api/main.py`,
+  `api/authentication.py`, `api/security.py`,
+  `tests/unit/test_demo_auth.py`, and
+  `tests/unit/test_conversation_ownership.py`: **no syntax errors**.
+- `git diff --check`: **passed** before the implementation commit.
+
+Files changed
+-------------
+- Backend: `api/main.py`, `api/security.py`, `api/authentication.py`.
+- Frontend: `frontend/src/App.tsx`, `frontend/src/api.ts`,
+  `frontend/src/components/Sidebar.tsx`,
+  `frontend/src/components/SupportDashboard.tsx`, `frontend/src/types.ts`.
+- Tests: `frontend/tests/apiErrorHandling.test.mjs`,
+  `tests/unit/test_demo_auth.py`,
+  `tests/unit/test_conversation_ownership.py`.
+- Documentation: `docs/ARCHITECTURE.md`, `docs/CONTRACTS.md`,
+  `docs/SETUP.md`, and this report.
+
+Decisions still blocking restricted customer lookup
+---------------------------------------------------
+1. **Authoritative profile source:** choose and approve a governed customer
+   servicing/profile system, or explicitly defer lookup. The existing
+   synthetic fraud SQLite data is not a safe default.
+2. **Field allowlist and masking:** approve each Support-visible field,
+   masking rules for contact details, and any contact-verification workflow.
+3. **Customer-level entitlements:** define whether Support can access all
+   customers, only assigned customers, or only customers linked to a
+   legitimate Support case. No approved assignment/case model was found;
+   explicit assignment/customer-scoped authorization is the safer direction.
+4. **System Status entitlement:** confirm whether Support should retain
+   `fraud:status:read`, lose access, or receive a separate Support-safe status
+   surface. No scope change was made pending this decision.
+5. **Policy source:** approve the authoritative policy corpus and permitted
+   retrieval boundary before enabling policy answers or a policy library.
+
+Status and limits
+-----------------
+- Phase 1 dashboard and safe owner-scoped overview are implemented and
+  locally verified. Restricted customer lookup is **not implemented** and
+  remains blocked by the decisions above.
+- No customer/profile/case retrieval, Loan-AI integration, policy RAG,
+  Phase 2, or Phase 3 work was started. Investigator/Admin authorization was
+  not weakened.
+- The focused tests do not replace the full backend suite, which could not
+  collect in the current environment because the optional packages above are
+  absent. No live production deployment, production identity provider, or
+  durable audit sink was validated.
+- Implementation commit `6e9fee90e8ef6ab23b1e38b68123fe733374850d` is local
+  on `prod`; no changes were pushed to `origin`.

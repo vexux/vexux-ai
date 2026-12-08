@@ -100,12 +100,15 @@ The accounts are synthetic:
 
 - Admin: investigator role, global access to synthetic customer IDs, dashboard
   and audit-read scopes, plus private conversation history.
-- Support: Support-only chat access, status-read, and private conversation
-  history. Support has no investigator scope; customer-specific fraud
-  evidence, dashboard data, and investigation workflows remain restricted.
-  The Support chat route currently returns a clear notice that responses are
-  unavailable until an approved policy reference corpus is configured. It
-  does not invoke a model or retrieve policy/customer data.
+- Support: Support-only chat, owner-scoped dashboard overview, status-read,
+  and private conversation history. The overview reports only the current
+  subject's conversation count/recent metadata and explicitly marks customer
+  lookup and policy retrieval unavailable. Support has no investigator scope;
+  customer-specific fraud evidence, fraud dashboard data, and investigation
+  workflows remain restricted. The Support chat route currently returns a
+  clear notice that responses are unavailable until an approved policy
+  reference corpus is configured; it does not invoke a model or retrieve
+  policy/customer data.
 
 Sessions are opaque, random, server-side in-memory records with a configurable
 expiry. The session cookie is `HttpOnly`, `SameSite=Lax`, and not `Secure` by
@@ -133,6 +136,14 @@ require `fraud:conversation:read` and `fraud:conversation:write`. Both roles
 continue to use the same authenticated-subject owner digest and per-owner
 database filters; neither scope pair permits access to another subject's
 history.
+
+The Support overview is available at `GET /api/v1/support/overview` and
+requires `fraud:support` plus `support:conversation:read`. Customer lookup is
+not enabled: do not connect it to the synthetic fraud database or expose
+customer records until the authoritative source, exact field allowlist,
+masking rules, and customer-level authorization contract are approved.
+Support currently retains `fraud:status:read`; access to the shared status
+page has not been removed and requires business confirmation.
 
 The frontend login page lists configured usernames and synthetic permission
 descriptions, but never contains or displays passwords. When demo mode is off,

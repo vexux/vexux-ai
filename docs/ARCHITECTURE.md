@@ -230,10 +230,24 @@ not yet propagate customer-scoped claims. Dashboard aggregates and
 orchestration traces additionally require `fraud:dashboard:read` and
 `fraud:audit:read`, respectively, and the investigator role.
 
+`GET /api/v1/support/overview` requires Support plus
+`support:conversation:read`. Its metrics and recent activity are calculated
+only from the authenticated subject's existing conversation records. It does
+not initialize or query fraud-data repositories. Customer lookup remains
+blocked until the authoritative profile source, field allowlist/masking rules,
+and per-customer entitlements are approved.
+
 Conversation reads and writes use distinct role scopes:
 `support:conversation:read/write` for Support and
 `fraud:conversation:read/write` for investigators. The authenticated-subject
 owner digest and database per-owner filters remain shared and unchanged.
+
+Authenticated Support HTTP 403 responses, demo-session origin/CSRF failures,
+and conversation-owner 404 responses are recorded as `authorization_denied`
+audit events without request bodies or resource identifiers. The audit event
+is defense-in-depth; authorization dependencies remain the access boundary.
+Support's current `fraud:status:read` scope and shared system-status route are
+unchanged pending business confirmation.
 
 `GET /health` is a process liveness check. `GET /ready` validates the centralized
 configuration without making model or network calls. `/api/v1/status` and

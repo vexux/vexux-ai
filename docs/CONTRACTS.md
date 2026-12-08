@@ -67,11 +67,29 @@ configured, this endpoint returns a no-corpus notice and does not invoke a
 model or retrieve any reference, customer, transaction, account, alert, risk,
 investigation, or graph data.
 
+`GET /api/v1/support/overview` is a Support-only dashboard endpoint. It requires
+`fraud:support` and `support:conversation:read`, and returns only a count and
+recent title/timestamp metadata from the authenticated subject's own
+conversations, plus explicit unavailable/not-configured states for customer
+lookup, policy documents, and policy retrieval. It does not resolve the fraud
+database, investigator agent, or graph services. Customer lookup is not
+implemented pending approval of its data source, field allowlist, masking, and
+customer-level entitlements.
+
 Conversation authorization is split by role. Support uses
 `support:conversation:read` and `support:conversation:write`; investigators use
 `fraud:conversation:read` and `fraud:conversation:write`. Both roles preserve
 the authenticated-subject ownership digest and per-owner database filtering.
 Conversation scopes do not grant customer-data access.
+
+| Surface | Principal and scope | Current behavior |
+|---|---|---|
+| Support overview | Support + `support:conversation:read` | Own-conversation metadata and explicit blocked/unavailable feature states |
+| Support chat | Support + `fraud:support` | No-corpus notice; no model or retrieval access |
+| Support conversations | Support + `support:conversation:read/write` | Subject-owned conversation history |
+| Shared system status | Authenticated subject + `fraud:status:read` | Support currently has this scope; business confirmation is pending |
+| Support customer lookup | None | Not implemented; approval decisions remain blocking |
+| Investigator customer reads | Investigator + per-customer scope or `fraud:customer:*` | Existing protected investigator capability |
 
 Customer reads require an investigator principal and either a scope such as
 `fraud:customer:C1001` for every requested customer or the privileged
@@ -80,7 +98,11 @@ Dashboard and trace access additionally require investigator role plus
 `fraud:dashboard:read` and `fraud:audit:read`, respectively.
 
 The API emits request start/completion audit events and the trace endpoint
-filters by request or orchestration ID. It never returns prompts, credentials,
+filters by request or orchestration ID. Authenticated Support denials (HTTP
+403), demo-session origin/CSRF failures, and conversation-owner misses (HTTP
+404) emit `authorization_denied` events containing only the role, route
+template, method, and generic reason; request bodies, customer IDs, and
+conversation IDs are not recorded. It never returns prompts, credentials,
 stack traces, or unredacted secret-bearing payloads. `/health` performs no
 dependency calls; `/ready` validates provider configuration only.
 
