@@ -130,6 +130,17 @@ export interface SystemStatus {
   components: Record<string, StatusComponent>
 }
 
+export interface SupportOverview {
+  conversation_count: number
+  recent_activity: {
+    title: string
+    updated_at: string
+  }[]
+  customer_lookup_state: 'pending_approval'
+  policy_library_state: 'not_configured'
+  knowledge_retrieval_state: 'unavailable'
+}
+
 export interface DashboardSourceStatus {
   state: 'available' | 'degraded' | 'unavailable' | 'unknown'
   detail: string

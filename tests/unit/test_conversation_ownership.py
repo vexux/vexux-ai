@@ -9,6 +9,7 @@ from api.authentication import CSRF_COOKIE, clear_demo_sessions
 from api.conversation_store import SQLiteConversationStore
 from api.main import app, get_conversation_store
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.audit_logger import clear_events, get_events
 from core.contracts.identity import SecurityContext
 
 
@@ -117,6 +118,35 @@ def test_admin_and_support_conversations_are_isolated_for_all_operations(
     _login(support, "support", "test-support-password")
     assert support.get("/api/v1/conversations/support-private").status_code == 200
     assert support.get("/api/v1/conversations/admin-private").status_code == 404
+
+
+def test_support_foreign_conversation_attempt_is_audited_without_id(
+    conversation_environment,
+):
+    support = _client()
+    investigator = _client()
+    _login(support, "support", "test-support-password")
+    _login(investigator, "admin", "test-admin-password")
+    created = support.post(
+        "/api/v1/conversations",
+        headers=_csrf_headers(support),
+        json=_conversation("support-audited-private"),
+    )
+    assert created.status_code == 201
+
+    clear_events()
+    response = investigator.get(
+        "/api/v1/conversations/support-audited-private"
+    )
+
+    assert response.status_code == 404
+    denial = next(
+        event for event in get_events()
+        if event.event_type == "authorization_denied"
+    )
+    assert denial.status == "denied"
+    assert denial.metadata["reason"] == "conversation_missing_or_not_owned"
+    assert "support-audited-private" not in repr(denial)
 
 
 def test_support_conversation_routes_require_dedicated_scope(

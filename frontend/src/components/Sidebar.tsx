@@ -72,6 +72,7 @@ export default function Sidebar({
       <nav className="space-y-1">
         {canReadDashboard && <NavLink aria-label="Dashboard" title="Dashboard" to="/dashboard" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Dashboard</span></NavLink>}
         {canInvestigate && <NavLink aria-label="AI Investigator" title="AI Investigator" to="/investigator" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Bot className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">AI Investigator</span></NavLink>}
+        {isSupport && <NavLink aria-label="Support Dashboard" title="Support Dashboard" to="/support" end className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Support Dashboard</span></NavLink>}
         {isSupport && <NavLink aria-label="Policy Assistant" title="Policy Assistant" to={workspacePath} className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><MessageCircle className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Policy Assistant</span></NavLink>}
         {canReadStatus && <NavLink aria-label="System Status" title="System Status" to="/status" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Activity className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">System Status</span></NavLink>}
       </nav>
@@ -84,6 +85,11 @@ export default function Sidebar({
               {conversations.map((conversation) => {
                 const editing = editingConversationId === conversation.id
                 const menuOpen = menuConversationId === conversation.id
+                const displayTitle = isSupport
+                  && conversation.title === 'New investigation'
+                  && conversation.messages.length === 0
+                  ? 'New support conversation'
+                  : conversation.title
                 return (
                   <div key={conversation.id} className="group relative">
                     {editing ? (
@@ -91,7 +97,7 @@ export default function Sidebar({
                         <div className="flex items-center gap-1">
                           <input
                             autoFocus
-                            aria-label={`New title for ${conversation.title}`}
+                            aria-label={`New title for ${displayTitle}`}
                             aria-invalid={titleError}
                             value={titleDraft}
                             onChange={(event) => { setTitleDraft(event.target.value); setTitleError(false) }}
@@ -112,20 +118,20 @@ export default function Sidebar({
                       <div className="flex items-center">
                         <button
                           type="button"
-                          title={conversation.title}
+                          title={displayTitle}
                           aria-current={conversation.id === activeId ? 'page' : undefined}
                           onClick={() => onSelectConversation(conversation.id)}
                           className={`flex min-w-0 flex-1 items-center rounded-lg px-2 py-2 text-left text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 sm:px-3 ${conversation.id === activeId ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'}`}
                         >
-                          <span className="hidden truncate sm:block">{conversation.title}</span>
+                          <span className="hidden truncate sm:block">{displayTitle}</span>
                           <span className={`mx-auto h-2 w-2 rounded-full sm:hidden ${conversation.id === activeId ? 'bg-blue-400' : 'bg-slate-600'}`} />
                         </button>
                         <button
                           type="button"
-                          aria-label={`Actions for ${conversation.title}`}
+                          aria-label={`Actions for ${displayTitle}`}
                           aria-expanded={menuOpen}
                           aria-controls={`conversation-menu-${conversation.id}`}
-                          title={`Actions for ${conversation.title}`}
+                          title={`Actions for ${displayTitle}`}
                           onClick={() => setMenuConversationId(menuOpen ? null : conversation.id)}
                           className="rounded p-1.5 text-slate-400 opacity-100 hover:bg-slate-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                         >
@@ -134,7 +140,7 @@ export default function Sidebar({
                         <div
                           id={`conversation-menu-${conversation.id}`}
                           role="group"
-                          aria-label={`Conversation actions for ${conversation.title}`}
+                          aria-label={`Conversation actions for ${displayTitle}`}
                           hidden={!menuOpen}
                           onKeyDown={(event) => {
                             if (event.key === 'Escape') setMenuConversationId(null)
@@ -143,7 +149,7 @@ export default function Sidebar({
                         >
                           <button
                             type="button"
-                            onClick={() => beginRename(conversation)}
+                            onClick={() => beginRename({ ...conversation, title: displayTitle })}
                             className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-slate-200 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none"
                           >
                             <Pencil className="h-3.5 w-3.5" /> Rename

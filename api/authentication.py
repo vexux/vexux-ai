@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from starlette.authentication import AuthCredentials, SimpleUser, UnauthenticatedUser
 
+from core.audit_logger import emit as emit_audit
+from core.contracts.audit import make_event
 from core.config import AuthConfig, load_auth_config_from_env
 
 
@@ -324,6 +326,12 @@ class DemoAuthenticationMiddleware:
             if (session is not None or path == "/api/v1/auth/login") and (
                 not is_allowed_demo_origin(origin)
             ):
+                if session is not None:
+                    _audit_demo_authorization_denial(
+                        scope,
+                        session,
+                        "origin_validation_failed",
+                    )
                 await _send_json(send, 403, {"detail": "Request origin is not authorized."})
                 return
             if path != "/api/v1/auth/login" and session is not None:
@@ -335,6 +343,11 @@ class DemoAuthenticationMiddleware:
                     and hmac.compare_digest(header_token, session.csrf_token)
                     and hmac.compare_digest(cookie_token, session.csrf_token)
                 ):
+                    _audit_demo_authorization_denial(
+                        scope,
+                        session,
+                        "csrf_validation_failed",
+                    )
                     await _send_json(send, 403, {"detail": "CSRF validation failed."})
                     return
 
@@ -346,6 +359,42 @@ class DemoAuthenticationMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_expiration)
+
+
+def _audit_demo_authorization_denial(
+    scope: dict,
+    session: DemoSession,
+    reason: str,
+) -> None:
+    """Audit authenticated demo-session request denials without request data."""
+    actor_id = (
+        "support_user"
+        if "fraud:support" in session.scopes
+        else "investigator"
+        if "fraud:investigator" in session.scopes
+        else None
+    )
+    if actor_id is None:
+        return
+
+    path = scope.get("path", "")
+    if path.startswith("/api/v1/conversations/"):
+        path = "/api/v1/conversations/{conversation_id}"
+    elif path.startswith("/api/v1/orchestrator/"):
+        path = "/api/v1/orchestrator/{request_id}/trace"
+    emit_audit(make_event(
+        "authorization_denied",
+        request_id=secrets.token_urlsafe(16),
+        status="denied",
+        resource_type="api_route",
+        resource_name=path,
+        action=str(scope.get("method", "unknown")).lower(),
+        metadata={
+            "actor_id": actor_id,
+            "http_status": 403,
+            "reason": reason,
+        },
+    ))
 
 
 def _parse_cookies(cookie_header: str) -> dict[str, str]:

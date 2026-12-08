@@ -135,6 +135,14 @@ def get_support_principal(
     return principal
 
 
+def get_support_conversation_read_principal(
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+) -> AuthenticatedPrincipal:
+    """Require Support conversation-read authorization before data dependencies."""
+    principal.require_scope("support:conversation:read")
+    return principal
+
+
 def _require_conversation_scope(
     principal: AuthenticatedPrincipal,
     action: str,

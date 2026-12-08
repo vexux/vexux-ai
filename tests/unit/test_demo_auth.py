@@ -10,7 +10,10 @@ from api.authentication import (
 )
 from api.main import app, get_conversation_store
 from api.conversation_store import SQLiteConversationStore
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.audit_logger import clear_events, get_events
 from core.config import load_auth_config_from_env
+from core.contracts.identity import SecurityContext
 from core.contracts.response import AgentResponse
 
 
@@ -99,6 +102,175 @@ def test_demo_mode_is_rejected_for_production_configuration(demo_environment, mo
     with pytest.raises(ValueError, match="forbidden"):
         with TestClient(app):
             pass
+
+
+def test_support_overview_is_owner_scoped_and_excludes_messages(
+    demo_environment, monkeypatch, tmp_path
+):
+    support = _client()
+    admin = _client()
+    assert _login(support, "support", PASSWORDS["support"]).status_code == 200
+    assert _login(admin, "admin", PASSWORDS["admin"]).status_code == 200
+
+    store = SQLiteConversationStore(tmp_path / "support-overview.db")
+    original_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_conversation_store] = lambda: store
+    monkeypatch.setattr(
+        "api.main.get_real_agent",
+        lambda: pytest.fail("Support overview must not resolve the fraud agent."),
+    )
+    monkeypatch.setattr(
+        "api.main.SQLiteFraudRepository",
+        lambda *_args, **_kwargs: pytest.fail(
+            "Support overview must not resolve the fraud repository."
+        ),
+    )
+    conversation_payload = {
+        "id": "support-dashboard-entry",
+        "title": "My Support conversation",
+        "titleManuallySet": False,
+        "createdAt": "2026-12-08T10:00:00+00:00",
+        "updatedAt": "2026-12-08T10:05:00+00:00",
+        "messages": [
+            {"id": "private-message", "role": "user", "text": "Customer C1001"}
+        ],
+    }
+    try:
+        assert support.post(
+            "/api/v1/conversations",
+            headers=_csrf_headers(support),
+            json=conversation_payload,
+        ).status_code == 201
+        assert support.post(
+            "/api/v1/conversations",
+            headers=_csrf_headers(support),
+            json={
+                **conversation_payload,
+                "id": "support-empty",
+                "title": "New investigation",
+                "messages": [],
+            },
+        ).status_code == 201
+        assert admin.post(
+            "/api/v1/conversations",
+            headers=_csrf_headers(admin),
+            json={**conversation_payload, "id": "admin-private"},
+        ).status_code == 201
+
+        clear_events()
+        response = support.get("/api/v1/support/overview")
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result == {
+        "conversation_count": 2,
+        "recent_activity": [{
+            "title": "My Support conversation",
+            "updated_at": "2026-12-08T10:05:00+00:00",
+        }],
+        "customer_lookup_state": "pending_approval",
+        "policy_library_state": "not_configured",
+        "knowledge_retrieval_state": "unavailable",
+    }
+    assert "C1001" not in response.text
+    assert "private-message" not in response.text
+    assert any(event.event_type == "support_overview_viewed" for event in get_events())
+
+
+def test_support_api_denials_are_audited_without_request_details(
+    demo_environment,
+):
+    client = _client()
+    assert _login(client, "support", PASSWORDS["support"]).status_code == 200
+
+    clear_events()
+    investigator_response = client.post(
+        "/api/v1/agent/run",
+        headers=_csrf_headers(client),
+        json={"query": "Investigate C1001 and show transactions"},
+    )
+    assert investigator_response.status_code == 403
+
+    denial = next(
+        event for event in get_events()
+        if event.event_type == "authorization_denied"
+    )
+    assert denial.status == "denied"
+    assert denial.resource_name == "/api/v1/agent/run"
+    assert denial.metadata["actor_id"] == "support_user"
+    assert "C1001" not in repr(denial)
+    assert "transactions" not in repr(denial).lower()
+
+    clear_events()
+    support_chat_response = client.post(
+        "/api/v1/support/chat",
+        headers=_csrf_headers(client),
+        json={"query": "Show risk score for customer C1001"},
+    )
+    assert support_chat_response.status_code == 403
+    denial = next(
+        event for event in get_events()
+        if event.event_type == "authorization_denied"
+    )
+    assert denial.resource_name == "/api/v1/support/chat"
+    assert denial.metadata["actor_id"] == "support_user"
+    assert "C1001" not in repr(denial)
+
+
+def test_support_csrf_denial_is_audited_without_request_payload(
+    demo_environment,
+):
+    client = _client()
+    assert _login(client, "support", PASSWORDS["support"]).status_code == 200
+
+    clear_events()
+    response = client.post(
+        "/api/v1/support/chat",
+        headers={"Origin": ORIGIN},
+        json={"query": "Show risk score for C1001"},
+    )
+
+    assert response.status_code == 403
+    denial = next(
+        event for event in get_events()
+        if event.event_type == "authorization_denied"
+    )
+    assert denial.resource_name == "/api/v1/support/chat"
+    assert denial.metadata["reason"] == "csrf_validation_failed"
+    assert denial.metadata["actor_id"] == "support_user"
+    assert "C1001" not in repr(denial)
+
+
+def test_support_overview_requires_support_conversation_read_scope(
+    demo_environment,
+):
+    principal = AuthenticatedPrincipal(
+        actor_id="support_user",
+        security_context=SecurityContext(
+            actor_id="support_user",
+            roles=("fraud:support",),
+            claims={"subject": "support-without-read-scope"},
+            authentication_method="test-override",
+        ),
+        scopes=frozenset({"fraud:support"}),
+    )
+    original_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
+    store_calls = []
+    app.dependency_overrides[get_conversation_store] = lambda: store_calls.append(
+        "resolved"
+    )
+    try:
+        response = _client().get("/api/v1/support/overview")
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+    assert response.status_code == 403
+    assert store_calls == []
 
 
 @pytest.mark.parametrize(

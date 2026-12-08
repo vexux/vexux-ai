@@ -219,6 +219,31 @@ test('malformed success JSON is reported as an unexpected response', async () =>
   )
 })
 
+test('Support overview uses its dedicated safe API response', async () => {
+  const originalFetch = globalThis.fetch
+  const expected = {
+    conversation_count: 2,
+    recent_activity: [{
+      title: 'Internal policy question',
+      updated_at: '2026-12-08T10:05:00+00:00',
+    }],
+    customer_lookup_state: 'pending_approval',
+    policy_library_state: 'not_configured',
+    knowledge_retrieval_state: 'unavailable',
+  }
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/v1/support/overview')
+    assert.equal(init.credentials, 'include')
+    return apiResponse(200, expected)
+  }
+  try {
+    const { getSupportOverview } = await apiPromise
+    assert.deepEqual(await getSupportOverview(), expected)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 test('malformed fraud response contracts are rejected without exposing body details', async () => {
   await withFetch(
     async () => apiResponse(200, {

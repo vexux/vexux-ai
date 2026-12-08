@@ -1,4 +1,4 @@
-import type { DashboardOverview, FraudResponse, SystemStatus } from './types'
+import type { DashboardOverview, FraudResponse, SupportOverview, SystemStatus } from './types'
 import type { Conversation, ConversationMessage } from './conversationState'
 
 const viteEnv = (import.meta as ImportMeta & {
@@ -316,6 +316,13 @@ export async function supportChat(query: string): Promise<SupportChatResponse> {
     success: response.success,
     output: response.output,
   }
+}
+
+export async function getSupportOverview(): Promise<SupportOverview> {
+  return checkedJson(
+    await request('/api/v1/support/overview'),
+    'Support overview failed',
+  )
 }
 
 export async function getConversations(): Promise<Conversation[]> {

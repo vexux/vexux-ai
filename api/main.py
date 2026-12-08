@@ -12,8 +12,10 @@ from typing import Any, Literal, Optional
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from api.security import (
@@ -21,6 +23,7 @@ from api.security import (
     get_conversation_write_principal,
     get_investigator_principal,
     get_status_principal,
+    get_support_conversation_read_principal,
     get_support_principal,
 )
 from api.conversation_store import (
@@ -167,6 +170,19 @@ class SupportChatResponse(BaseModel):
     request_id: str
     success: bool
     output: str
+
+
+class SupportRecentActivity(BaseModel):
+    title: str
+    updated_at: str
+
+
+class SupportOverviewResponse(BaseModel):
+    conversation_count: int
+    recent_activity: list[SupportRecentActivity] = Field(default_factory=list)
+    customer_lookup_state: Literal["pending_approval"]
+    policy_library_state: Literal["not_configured"]
+    knowledge_retrieval_state: Literal["unavailable"]
 
 
 class FraudInvestigationRequest(BaseModel):
@@ -497,6 +513,54 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(StarletteHTTPException)
+async def audit_support_http_exception(
+    request: Request,
+    exc: StarletteHTTPException,
+) -> Response:
+    """Audit authenticated Support denials without recording request payloads."""
+    auth = request.scope.get("auth")
+    scopes = getattr(auth, "scopes", ())
+    user = request.scope.get("user")
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", request.url.path)
+    is_conversation_owner_miss = (
+        exc.status_code == 404
+        and request.url.path.startswith("/api/v1/conversations/")
+    )
+    actor_id = (
+        "support_user"
+        if "fraud:support" in scopes
+        else "investigator"
+        if "fraud:investigator" in scopes
+        else None
+    )
+    if (
+        bool(getattr(user, "is_authenticated", False))
+        and actor_id is not None
+        and (exc.status_code == 403 or is_conversation_owner_miss)
+    ):
+        emit_audit(make_event(
+            "authorization_denied",
+            request_id=str(uuid.uuid4()),
+            status="denied",
+            resource_type="api_route",
+            resource_name=route_path,
+            action=request.method.lower(),
+            metadata={
+                "actor_id": actor_id,
+                "http_status": exc.status_code,
+                "reason": (
+                    "conversation_missing_or_not_owned"
+                    if is_conversation_owner_miss
+                    else "forbidden"
+                ),
+            },
+        ))
+    return await http_exception_handler(request, exc)
+
+
 app.add_middleware(DemoAuthenticationMiddleware)
 
 app.add_middleware(
@@ -762,6 +826,45 @@ def support_chat(
             "policy reference corpus has not been configured. No customer "
             "information is available through this assistant."
         ),
+    )
+
+
+@app.get(
+    "/api/v1/support/overview",
+    response_model=SupportOverviewResponse,
+)
+def support_overview(
+    principal: AuthenticatedPrincipal = Depends(
+        get_support_conversation_read_principal
+    ),
+    store: SQLiteConversationStore = Depends(get_conversation_store),
+):
+    """Return Support-only availability and activity for the current subject."""
+    try:
+        conversations = store.list_for_owner(_conversation_owner_id(principal))
+    except Exception as exc:
+        raise _conversation_store_error(exc) from exc
+
+    recent_activity = [
+        {
+            "title": conversation["title"],
+            "updated_at": conversation["updatedAt"],
+        }
+        for conversation in conversations
+        if conversation["messages"]
+    ][:5]
+    emit_audit(make_event(
+        "support_overview_viewed",
+        request_id=str(uuid.uuid4()),
+        status="completed",
+        metadata={"endpoint": "support_overview", "actor_id": principal.actor_id},
+    ))
+    return SupportOverviewResponse(
+        conversation_count=len(conversations),
+        recent_activity=recent_activity,
+        customer_lookup_state="pending_approval",
+        policy_library_state="not_configured",
+        knowledge_retrieval_state="unavailable",
     )
 
 
