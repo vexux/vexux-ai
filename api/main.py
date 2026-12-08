@@ -48,6 +48,7 @@ from api.authentication import (
 )
 from core.composition import create_agent
 from core.composition import create_support_policy_service
+from core.composition import create_support_operations_service
 from core.orchestrator import Orchestrator
 from core.audit_logger import get_events
 from core.audit_logger import emit as emit_audit
@@ -90,6 +91,14 @@ from apps.support.policy.store import (
     DuplicatePolicyDocumentError,
     PolicyDocumentLimitError,
     PolicyDocumentNotFoundError,
+)
+from apps.support.operations.service import (
+    SupportOperationsInputError,
+    SupportOperationsService,
+)
+from apps.support.operations.store import (
+    OperationsConflictError,
+    OperationsNotFoundError,
 )
 
 logger = logging.getLogger(__name__)
@@ -244,6 +253,135 @@ class SupportPolicyManagementResponse(BaseModel):
     document: SupportPolicyDocumentSummary
 
 
+class SupportCaseCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    title: str = Field(min_length=1, max_length=160)
+    description: str = Field(min_length=1, max_length=4000)
+    category: str = Field(min_length=1, max_length=64)
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+
+
+class SupportCaseUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, min_length=1, max_length=4000)
+    category: str | None = Field(default=None, min_length=1, max_length=64)
+    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    status: Literal["open", "in_progress", "pending", "resolved", "closed"] | None = None
+
+
+class SupportCaseAssignmentRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    assignee_id: str = Field(min_length=1, max_length=128)
+
+
+class SupportCaseNoteRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class SupportCaseEscalationRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    reason: str = Field(min_length=1, max_length=1000)
+    recipient_id: str = Field(min_length=1, max_length=128)
+
+
+class SupportReferralCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    reason: str = Field(min_length=1, max_length=500)
+    category: str = Field(min_length=1, max_length=48)
+    contextual_summary: str = Field(min_length=1, max_length=2000)
+
+
+class SupportReferralResponseRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    response: str = Field(min_length=1, max_length=2000)
+
+
+class InvestigatorReferralActionRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class InvestigatorReferralAssignmentRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    investigator_id: str = Field(min_length=1, max_length=128)
+
+
+class SupportCaseListResponse(BaseModel):
+    cases: list[dict[str, Any]]
+
+
+class SupportCaseDetailResponse(BaseModel):
+    case_id: str
+    title: str
+    description: str
+    category: str
+    priority: Literal["low", "normal", "high", "urgent"]
+    status: Literal["open", "in_progress", "pending", "resolved", "closed"]
+    created_by: str
+    assigned_to: str | None
+    customer_reference: str | None
+    created_at: str
+    updated_at: str
+    resolved_at: str | None
+    notes: list[dict[str, Any]] = Field(default_factory=list)
+    activity: list[dict[str, Any]] = Field(default_factory=list)
+    assignments: list[dict[str, Any]] = Field(default_factory=list)
+    escalations: list[dict[str, Any]] = Field(default_factory=list)
+    referrals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SupportReferralCategoriesResponse(BaseModel):
+    categories: list[str]
+
+
+class SupportEscalationRecipientsResponse(BaseModel):
+    recipients: list[str]
+
+
+class SupportReferralListResponse(BaseModel):
+    referrals: list[dict[str, Any]]
+
+
+class SupportReferralCreationResponse(BaseModel):
+    referral: dict[str, Any]
+
+
+class InvestigatorReferralListResponse(BaseModel):
+    referrals: list[dict[str, Any]]
+
+
+class InvestigatorReferralDetailResponse(BaseModel):
+    referral_id: str
+    case_id: str
+    reason: str
+    category: str
+    contextual_summary: str
+    created_by: str
+    created_at: str
+    status: Literal[
+        "submitted", "under_review", "accepted", "rejected",
+        "more_information_requested", "completed",
+    ]
+    assigned_investigator: str | None
+    updated_at: str
+    history: list[dict[str, Any]]
+
+
+class SupportOperationsAuditResponse(BaseModel):
+    events: list[dict[str, Any]]
+
+
 class SupportPolicyLibraryOverview(BaseModel):
     approved_policy_count: int
     policy_library_state: Literal[
@@ -259,6 +397,10 @@ class SupportRecentActivity(BaseModel):
 
 class SupportOverviewResponse(BaseModel):
     conversation_count: int
+    case_count: int
+    open_case_count: int
+    pending_escalation_count: int
+    active_referral_count: int
     recent_activity: list[SupportRecentActivity] = Field(default_factory=list)
     customer_lookup_state: Literal["pending_approval"]
     policy_library_state: Literal[
@@ -441,6 +583,11 @@ def get_support_policy_service_factory(
 ):
     """Defer service construction until after Support chat request screening."""
     return get_support_policy_service
+
+
+def get_support_operations_service() -> SupportOperationsService:
+    """Resolve the dedicated durable Support operations capability."""
+    return create_support_operations_service()
 
 
 _session_customer_ids: dict[tuple[str, str], tuple[str, str]] = {}
@@ -672,6 +819,38 @@ async def audit_support_http_exception(
                 ),
             },
         ))
+    if (
+        bool(getattr(user, "is_authenticated", False))
+        and actor_id is not None
+        and exc.status_code in {403, 404}
+        and request.url.path.startswith(
+            ("/api/v1/support/cases", "/api/v1/support/escalations",
+             "/api/v1/support/referrals", "/api/v1/investigator/referrals")
+        )
+    ):
+        try:
+            operations = create_support_operations_service()
+            path_parts = request.url.path.rstrip("/").split("/")
+            operations.store.record_audit(
+                actor_id=str(
+                    getattr(user, "username", None)
+                    or getattr(user, "display_name", "unknown")
+                ).casefold(),
+                action="access_denied",
+                resource_type="support_operations_route",
+                resource_id=path_parts[-1] if len(path_parts) > 4 else "collection",
+                outcome="denied",
+                metadata={
+                    "route": str(route_path),
+                    "http_status": exc.status_code,
+                    "method": request.method,
+                },
+            )
+        except Exception as audit_error:
+            logger.error(
+                "api.support_operations_denial_audit_failed",
+                extra={"error_type": type(audit_error).__name__},
+            )
     return await http_exception_handler(request, exc)
 
 
@@ -1009,6 +1188,7 @@ def support_overview(
     policy_service: SupportPolicyService = Depends(
         get_support_policy_reader_service
     ),
+    operations: SupportOperationsService = Depends(get_support_operations_service),
 ):
     """Return Support-only availability and activity for the current subject."""
     try:
@@ -1031,6 +1211,15 @@ def support_overview(
         for conversation in conversations
         if conversation["messages"]
     ][:5]
+    try:
+        operations_overview = operations.get_overview(principal.identity_key)
+    except sqlite3.Error as exc:
+        raise _support_operations_http_error(exc) from exc
+    recent_activity = sorted(
+        recent_activity + operations_overview["recent_activity"],
+        key=lambda item: item["updated_at"],
+        reverse=True,
+    )[:5]
     emit_audit(make_event(
         "support_overview_viewed",
         request_id=str(uuid.uuid4()),
@@ -1039,6 +1228,10 @@ def support_overview(
     ))
     return SupportOverviewResponse(
         conversation_count=len(conversations),
+        case_count=operations_overview["case_count"],
+        open_case_count=operations_overview["open_case_count"],
+        pending_escalation_count=operations_overview["pending_escalation_count"],
+        active_referral_count=operations_overview["active_referral_count"],
         recent_activity=recent_activity,
         customer_lookup_state="pending_approval",
         policy_library_state=policy_overview["policy_library_state"],
@@ -1278,6 +1471,546 @@ def delete_support_policy_document(
         raise _support_policy_http_error(exc) from exc
     _audit_support_policy_action(principal, "deleted")
     return Response(status_code=204)
+
+
+def _support_operations_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, OperationsNotFoundError):
+        return HTTPException(
+            status_code=404,
+            detail="The requested Support operations record was not found.",
+        )
+    if isinstance(exc, OperationsConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(
+            status_code=403,
+            detail="The requested Support operations action is not authorized.",
+        )
+    if isinstance(exc, SupportOperationsInputError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, sqlite3.Error):
+        logger.error(
+            "api.support_operations_store_error",
+            extra={"error_type": type(exc).__name__},
+        )
+        return HTTPException(
+            status_code=503,
+            detail="Support operations are temporarily unavailable.",
+        )
+    raise exc
+
+
+@app.get(
+    "/api/v1/support/referral-categories",
+    response_model=SupportReferralCategoriesResponse,
+)
+def support_referral_categories(
+    _principal: AuthenticatedPrincipal = Depends(get_support_principal),
+):
+    return SupportReferralCategoriesResponse(
+        categories=list(get_config().support_fraud_referral_categories)
+    )
+
+
+@app.get(
+    "/api/v1/support/escalation-recipients",
+    response_model=SupportEscalationRecipientsResponse,
+)
+def support_escalation_recipients(
+    _principal: AuthenticatedPrincipal = Depends(get_support_principal),
+):
+    return SupportEscalationRecipientsResponse(
+        recipients=list(get_config().support_escalation_recipients)
+    )
+
+
+@app.get(
+    "/api/v1/support/cases",
+    response_model=SupportCaseListResponse,
+)
+def list_support_cases(
+    status: Literal["open", "in_progress", "pending", "resolved", "closed"] | None = None,
+    priority: Literal["low", "normal", "high", "urgent"] | None = None,
+    assigned_to: str | None = Query(default=None, max_length=128),
+    escalation_status: Literal["pending", "acknowledged", "resolved"] | None = None,
+    referral_status: Literal[
+        "submitted", "under_review", "accepted", "rejected",
+        "more_information_requested", "completed",
+    ] | None = None,
+    query: str | None = Query(default=None, max_length=100),
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        cases = service.list_cases(
+            principal.identity_key,
+            status=status,
+            priority=priority,
+            assigned_to=assigned_to,
+            escalation_status=escalation_status,
+            referral_status=referral_status,
+            query=query,
+        )
+    except (SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return SupportCaseListResponse(cases=cases)
+
+
+@app.post(
+    "/api/v1/support/cases",
+    response_model=SupportCaseDetailResponse,
+    status_code=201,
+)
+def create_support_case(
+    payload: SupportCaseCreateRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        case = service.create_case(
+            principal.identity_key,
+            title=payload.title,
+            description=payload.description,
+            category=payload.category,
+            priority=payload.priority,
+        )
+    except (SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return case
+
+
+@app.get(
+    "/api/v1/support/cases/{case_id}",
+    response_model=SupportCaseDetailResponse,
+)
+def get_support_case(
+    case_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.get_case(case_id, principal.identity_key)
+    except (OperationsNotFoundError, SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.patch(
+    "/api/v1/support/cases/{case_id}",
+    response_model=SupportCaseDetailResponse,
+)
+def update_support_case(
+    case_id: str,
+    payload: SupportCaseUpdateRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.update_case(
+            case_id,
+            principal.identity_key,
+            **payload.model_dump(exclude_unset=True),
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/cases/{case_id}/assignment",
+    response_model=SupportCaseDetailResponse,
+)
+def assign_support_case(
+    case_id: str,
+    payload: SupportCaseAssignmentRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.assign_case(
+            case_id,
+            principal.identity_key,
+            payload.assignee_id,
+            principal.scopes,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        PermissionError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/cases/{case_id}/notes",
+    response_model=dict[str, Any],
+    status_code=201,
+)
+def add_support_case_note(
+    case_id: str,
+    payload: SupportCaseNoteRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.add_note(case_id, principal.identity_key, payload.content)
+    except (
+        OperationsNotFoundError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/cases/{case_id}/escalations",
+    response_model=dict[str, Any],
+    status_code=201,
+)
+def create_support_escalation(
+    case_id: str,
+    payload: SupportCaseEscalationRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.create_escalation(
+            case_id,
+            principal.identity_key,
+            reason=payload.reason,
+            recipient_id=payload.recipient_id,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/escalations/{escalation_id}/acknowledge",
+    response_model=dict[str, Any],
+)
+def acknowledge_support_escalation(
+    escalation_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.transition_escalation(
+            escalation_id,
+            principal.identity_key,
+            "acknowledged",
+            principal.scopes,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        PermissionError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/escalations/{escalation_id}/resolve",
+    response_model=dict[str, Any],
+)
+def resolve_support_escalation(
+    escalation_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.transition_escalation(
+            escalation_id,
+            principal.identity_key,
+            "resolved",
+            principal.scopes,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        PermissionError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/support/cases/{case_id}/referrals",
+    response_model=SupportReferralCreationResponse,
+    status_code=201,
+)
+def create_support_referral(
+    case_id: str,
+    payload: SupportReferralCreateRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        referral = service.create_referral(
+            case_id,
+            principal.identity_key,
+            reason=payload.reason,
+            category=payload.category,
+            contextual_summary=payload.contextual_summary,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return SupportReferralCreationResponse(referral=referral)
+
+
+@app.get(
+    "/api/v1/support/cases/{case_id}/referrals",
+    response_model=SupportReferralListResponse,
+)
+def list_support_case_referrals(
+    case_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        referrals = service.list_referrals_for_case(
+            case_id,
+            principal.identity_key,
+        )
+    except (OperationsNotFoundError, SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return SupportReferralListResponse(referrals=referrals)
+
+
+@app.post(
+    "/api/v1/support/referrals/{referral_id}/responses",
+    response_model=SupportReferralCreationResponse,
+)
+def respond_to_support_referral(
+    referral_id: str,
+    payload: SupportReferralResponseRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        referral = service.respond_to_referral(
+            referral_id,
+            principal.identity_key,
+            payload.response,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return SupportReferralCreationResponse(referral=referral)
+
+
+@app.get(
+    "/api/v1/investigator/referrals",
+    response_model=InvestigatorReferralListResponse,
+)
+def list_investigator_referrals(
+    status: Literal[
+        "submitted", "under_review", "accepted", "rejected",
+        "more_information_requested", "completed",
+    ] | None = None,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        referrals = service.list_investigator_referrals(
+            principal.identity_key,
+            status=status,
+        )
+    except (SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+    return InvestigatorReferralListResponse(referrals=referrals)
+
+
+@app.get(
+    "/api/v1/investigator/referrals/{referral_id}",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def get_investigator_referral(
+    referral_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        return service.get_investigator_referral(
+            referral_id,
+            principal.identity_key,
+        )
+    except (OperationsNotFoundError, SupportOperationsInputError, sqlite3.Error) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+def _investigator_referral_action(
+    referral_id: str,
+    action: str,
+    reason: str | None,
+    principal: AuthenticatedPrincipal,
+    service: SupportOperationsService,
+) -> dict[str, Any]:
+    try:
+        service.transition_referral(
+            referral_id,
+            principal.identity_key,
+            event_type=action,
+            message=reason,
+            investigator_id=(
+                principal.identity_key if action != "complete" else None
+            ),
+        )
+        return service.get_investigator_referral(
+            referral_id,
+            principal.identity_key,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/review",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def start_investigator_referral_review(
+    referral_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    return _investigator_referral_action(
+        referral_id,
+        "start_review",
+        None,
+        principal,
+        service,
+    )
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/accept",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def accept_investigator_referral(
+    referral_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    return _investigator_referral_action(
+        referral_id,
+        "accept",
+        None,
+        principal,
+        service,
+    )
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/reject",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def reject_investigator_referral(
+    referral_id: str,
+    payload: InvestigatorReferralActionRequest,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    return _investigator_referral_action(
+        referral_id,
+        "reject",
+        payload.reason,
+        principal,
+        service,
+    )
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/request-information",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def request_investigator_referral_information(
+    referral_id: str,
+    payload: InvestigatorReferralActionRequest,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    return _investigator_referral_action(
+        referral_id,
+        "request_information",
+        payload.reason,
+        principal,
+        service,
+    )
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/complete",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def complete_investigator_referral(
+    referral_id: str,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    return _investigator_referral_action(
+        referral_id,
+        "complete",
+        None,
+        principal,
+        service,
+    )
+
+
+@app.post(
+    "/api/v1/investigator/referrals/{referral_id}/assignment",
+    response_model=InvestigatorReferralDetailResponse,
+)
+def assign_investigator_referral(
+    referral_id: str,
+    payload: InvestigatorReferralAssignmentRequest,
+    principal: AuthenticatedPrincipal = Depends(get_investigator_principal),
+    service: SupportOperationsService = Depends(get_support_operations_service),
+):
+    try:
+        service.assign_referral(
+            referral_id,
+            principal.identity_key,
+            payload.investigator_id,
+            principal.scopes,
+        )
+        return service.get_investigator_referral(
+            referral_id,
+            payload.investigator_id,
+        )
+    except (
+        OperationsNotFoundError,
+        OperationsConflictError,
+        SupportOperationsInputError,
+        PermissionError,
+        sqlite3.Error,
+    ) as exc:
+        raise _support_operations_http_error(exc) from exc
 
 
 @app.post("/api/v1/agent/run", response_model=LegacyAgentRunResponse)

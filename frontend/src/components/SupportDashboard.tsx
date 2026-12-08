@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Activity, BookOpen, CircleHelp, Database, LockKeyhole, MessageCircle, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Activity, AlertTriangle, BookOpen, BriefcaseBusiness, CircleHelp, Database, LockKeyhole, MessageCircle, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth'
 import { getSupportOverview } from '../api'
@@ -87,12 +87,24 @@ export default function SupportDashboard() {
           </section>
         )}
 
-        <section aria-label="Support workspace availability" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <section aria-label="Support workspace availability" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
           <MetricCard
             icon={MessageCircle}
             label="Your conversations"
             value={loading ? 'Loading' : overview ? overview.conversation_count.toLocaleString() : 'Unavailable'}
             detail="Owned by your authenticated account"
+          />
+          <MetricCard
+            icon={BriefcaseBusiness}
+            label="Your cases"
+            value={loading ? 'Loading' : overview ? overview.case_count.toLocaleString() : 'Unavailable'}
+            detail={overview ? `${overview.open_case_count.toLocaleString()} open or pending` : 'Support case data unavailable'}
+          />
+          <MetricCard
+            icon={AlertTriangle}
+            label="Pending escalation"
+            value={loading ? 'Loading' : overview ? overview.pending_escalation_count.toLocaleString() : 'Unavailable'}
+            detail={overview ? `${overview.active_referral_count.toLocaleString()} active Investigator referrals` : 'Operations status unavailable'}
           />
           <MetricCard
             icon={LockKeyhole}
@@ -124,6 +136,15 @@ export default function SupportDashboard() {
             <Link to="/support/assistant" className="mt-4 inline-flex rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">Open assistant</Link>
           </article>
 
+          <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="flex items-center gap-2">
+              <BriefcaseBusiness aria-hidden="true" className="h-5 w-5 text-slate-600" />
+              <h2 className="font-bold text-slate-900">Support Cases</h2>
+            </div>
+            <p className="mt-2 text-sm leading-6 text-slate-600">Track owned cases, internal notes, approved escalations, and controlled referrals to the Investigator team.</p>
+            <Link to="/support/cases" className="mt-4 inline-flex rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Open cases</Link>
+          </article>
+
           <article aria-disabled="true" className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center gap-2">
               <LockKeyhole aria-hidden="true" className="h-5 w-5 text-amber-700" />
@@ -151,7 +172,7 @@ export default function SupportDashboard() {
             </div>
             {!overview || overview.recent_activity.length === 0 ? (
               <p className="px-5 py-8 text-center text-sm text-slate-500">
-                {loading ? 'Loading your recent conversation activity…' : 'No Support conversations have been recorded for this account.'}
+                {loading ? 'Loading your recent Support activity…' : 'No Support activity has been recorded for this account.'}
               </p>
             ) : (
               <ul className="divide-y divide-slate-100">
@@ -163,7 +184,7 @@ export default function SupportDashboard() {
                 ))}
               </ul>
             )}
-            <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500">Only conversation metadata owned by your authenticated account is included.</p>
+            <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500">Activity is limited to conversations and cases owned by or assigned to your authenticated account.</p>
           </article>
 
           <article className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

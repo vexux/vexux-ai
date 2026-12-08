@@ -101,9 +101,9 @@ The accounts are synthetic:
 - Admin: investigator role, global access to synthetic customer IDs, dashboard
   and audit-read scopes, plus private conversation history.
 - Support: Support-only chat, owner-scoped dashboard overview, status-read,
-  and private conversation history. The overview reports only the current
-  subject's conversation count/recent metadata and Support policy-library
-  state. Support has no investigator scope; customer-specific fraud evidence,
+  and private conversation history. The overview reports the current subject's
+  conversation metadata and counts/activity for cases they created or are
+  assigned, along with Support policy-library state. Support has no investigator scope; customer-specific fraud evidence,
   fraud dashboard data, and investigation workflows remain restricted.
   Support chat uses approved Support policy evidence only and returns a safe
   no-evidence response when the isolated library has no matching approved
@@ -138,10 +138,12 @@ database filters; neither scope pair permits access to another subject's
 history.
 
 The Support overview is available at `GET /api/v1/support/overview` and
-requires `fraud:support` plus `support:conversation:read`. Customer lookup is
-not enabled: do not connect it to the synthetic fraud database or expose
-customer records until the authoritative source, exact field allowlist,
-masking rules, and customer-level authorization contract are approved.
+requires `fraud:support` plus `support:conversation:read`. It returns
+subject-owned conversation metadata, owner/assignee-scoped case metrics, and
+Support policy availability. Customer lookup is not enabled: do not connect it
+to the synthetic fraud database or expose customer records until the
+authoritative source, exact field allowlist, masking rules, and customer-level
+authorization contract are approved.
 Support currently retains `fraud:status:read`; access to the shared status
 page has not been removed and requires business confirmation.
 
@@ -713,3 +715,36 @@ explicitly when starting a new terminal:
 `llama-cpp-python` and the GGUF model are optional and are not provided by
 this repository. A successful mocked unit test does not validate actual model
 loading, inference quality, memory use, or performance.
+
+### Support cases, escalations, and Investigator referrals
+
+Phase 3 Support operations use a separate SQLite store. Its default path is
+`data/support_operations/support_operations.sqlite3`; override it with
+`SUPPORT_OPERATIONS_DB_PATH` when a different local or managed persistent
+volume is required. The store initializes a versioned schema and refuses to
+open a database created by a newer unsupported schema version. Preserve this
+file when retaining cases, notes, referrals, and audit history.
+
+Referral and escalation configuration is intentionally empty by default:
+
+| Environment variable | Purpose | Default |
+|---|---|---|
+| `SUPPORT_FRAUD_REFERRAL_CATEGORIES` | Comma-separated approved referral category identifiers | Empty; referral submission is unavailable |
+| `SUPPORT_ESCALATION_RECIPIENTS` | Comma-separated approved recipient identity keys | Empty; escalation creation is unavailable |
+
+Populate these values only from an approved business/identity configuration;
+the application does not infer a supervisor, team, or referral taxonomy.
+Assigning a case to another employee requires
+`support:case:assign:<normalized-identity>`. Reassigning an accepted referral
+requires `fraud:referral:assign:<normalized-identity>`. Do not grant these
+scopes to a synthetic identity without an approved authorization decision.
+
+Case access is limited to the authenticated Support subject that created or is
+currently assigned the case. Internal notes and Support activity remain in the
+Support case view. Investigator referral views contain only fields explicitly
+submitted through the referral form and referral workflow history; creating a
+referral does not create an investigation. Support has no route to Investigator
+customer, transaction, account, balance, risk, alert, graph, or investigation
+services. Do not put sensitive evidence into case descriptions or referral
+summaries; customer-profile lookup remains blocked pending the separate
+authoritative-source, field-allowlist, masking, and entitlement approvals.

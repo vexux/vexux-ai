@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
+import re
 from typing import Optional
 
 from dotenv import dotenv_values
@@ -52,6 +53,12 @@ _DEFAULT_SUPPORT_POLICY_DB_PATH = (
     / "data"
     / "support_policy"
     / "policy_library.sqlite3"
+)
+_DEFAULT_SUPPORT_OPERATIONS_DB_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "data"
+    / "support_operations"
+    / "support_operations.sqlite3"
 )
 
 
@@ -135,6 +142,9 @@ class Config:
     support_policy_relevance_threshold: float = 0.5
     support_policy_chunk_size: int = 600
     support_policy_chunk_overlap: int = 100
+    support_operations_db_path: str = str(_DEFAULT_SUPPORT_OPERATIONS_DB_PATH)
+    support_fraud_referral_categories: tuple[str, ...] = ()
+    support_escalation_recipients: tuple[str, ...] = ()
     autonomous_delegation_enabled: bool = False
     max_autonomous_delegations: int = 4
     max_parallel_tasks: int = 1
@@ -346,6 +356,40 @@ def load_config_from_env(prefix: str = "") -> Config:
             "SUPPORT_POLICY_CHUNK_OVERLAP must be smaller than "
             "SUPPORT_POLICY_CHUNK_SIZE."
         )
+    support_fraud_referral_categories = tuple(
+        item.strip().lower()
+        for item in (e("SUPPORT_FRAUD_REFERRAL_CATEGORIES") or "").split(",")
+        if item.strip()
+    )
+    if len(set(support_fraud_referral_categories)) != len(
+        support_fraud_referral_categories
+    ):
+        raise ValueError("SUPPORT_FRAUD_REFERRAL_CATEGORIES must be unique.")
+    if any(
+        not re.fullmatch(r"[a-z][a-z0-9_-]{1,47}", item)
+        for item in support_fraud_referral_categories
+    ):
+        raise ValueError(
+            "SUPPORT_FRAUD_REFERRAL_CATEGORIES contains an invalid category."
+        )
+    support_escalation_recipients = tuple(
+        item.strip()
+        for item in (e("SUPPORT_ESCALATION_RECIPIENTS") or "").split(",")
+        if item.strip()
+    )
+    if len({item.casefold() for item in support_escalation_recipients}) != len(
+        support_escalation_recipients
+    ):
+        raise ValueError("SUPPORT_ESCALATION_RECIPIENTS must be unique.")
+    if any(
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}", item)
+        for item in support_escalation_recipients
+    ):
+        raise ValueError("SUPPORT_ESCALATION_RECIPIENTS contains an invalid value.")
+    support_operations_db_path = (
+        e("SUPPORT_OPERATIONS_DB_PATH")
+        or str(_DEFAULT_SUPPORT_OPERATIONS_DB_PATH)
+    )
 
     autonomous_delegation_enabled = _parse_bool(e("ENABLE_AUTONOMOUS_DELEGATION"))
 
@@ -394,6 +438,9 @@ def load_config_from_env(prefix: str = "") -> Config:
         support_policy_relevance_threshold=support_policy_relevance_threshold,
         support_policy_chunk_size=support_policy_chunk_size,
         support_policy_chunk_overlap=support_policy_chunk_overlap,
+        support_operations_db_path=support_operations_db_path,
+        support_fraud_referral_categories=support_fraud_referral_categories,
+        support_escalation_recipients=support_escalation_recipients,
         autonomous_delegation_enabled=autonomous_delegation_enabled,
         max_autonomous_delegations=max_autonomous_delegations,
         max_parallel_tasks=max_parallel_tasks,
@@ -445,6 +492,9 @@ def _env_snapshot(prefix: str = "") -> tuple:
         "SUPPORT_POLICY_RELEVANCE_THRESHOLD",
         "SUPPORT_POLICY_CHUNK_SIZE",
         "SUPPORT_POLICY_CHUNK_OVERLAP",
+        "SUPPORT_OPERATIONS_DB_PATH",
+        "SUPPORT_FRAUD_REFERRAL_CATEGORIES",
+        "SUPPORT_ESCALATION_RECIPIENTS",
         "ENABLE_AUTONOMOUS_DELEGATION",
         "MAX_AUTONOMOUS_DELEGATIONS",
         "AGENT_MAX_PARALLEL_TASKS",

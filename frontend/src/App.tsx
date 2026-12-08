@@ -4,8 +4,11 @@ import { AuthProvider, useAuth } from './auth'
 import { ConversationProvider, useConversations } from './conversations'
 import ChatWorkspace from './components/ChatWorkspace'
 import Dashboard from './components/Dashboard'
+import InvestigatorReferrals from './components/InvestigatorReferrals'
 import LoginPage from './components/LoginPage'
 import Sidebar from './components/Sidebar'
+import SupportCaseDetail from './components/SupportCaseDetail'
+import SupportCases from './components/SupportCases'
 import SupportDashboard from './components/SupportDashboard'
 import SupportPolicyLibrary from './components/SupportPolicyLibrary'
 import SupportWorkspace from './components/SupportWorkspace'
@@ -98,7 +101,10 @@ function AuthenticatedApplication() {
           <Route path="/" element={<Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/dashboard" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:dashboard:read') ? <Dashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/investigator" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:investigator') ? <ChatWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/investigator/referrals" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:investigator') ? <InvestigatorReferrals /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/support" element={user.scopes.includes('fraud:support') ? <SupportDashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/support/cases" element={user.scopes.includes('fraud:support') ? <SupportCases /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/support/cases/:caseId" element={user.scopes.includes('fraud:support') ? <SupportCaseDetail /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/support/policies" element={user.scopes.includes('fraud:support') ? <SupportPolicyLibrary /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/support/assistant" element={user.scopes.includes('fraud:support') ? <SupportWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/status" element={user.scopes.includes('fraud:status:read') ? <SystemStatusPage /> : <Navigate to={defaultRoute(user.scopes)} replace />} />

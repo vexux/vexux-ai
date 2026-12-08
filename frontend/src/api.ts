@@ -8,6 +8,11 @@ import type {
   SupportPolicyDocumentDetail,
   SupportPolicyDocumentList,
   SupportPolicySearchResult,
+  SupportCase,
+  SupportCaseDetail,
+  SupportCasePriority,
+  SupportCaseStatus,
+  SupportReferral,
   SystemStatus,
 } from './types'
 import type { Conversation, ConversationMessage } from './conversationState'
@@ -344,6 +349,236 @@ export async function getSupportOverview(): Promise<SupportOverview> {
   return checkedJson(
     await request('/api/v1/support/overview'),
     'Support overview failed',
+  )
+}
+
+export interface SupportCaseFilters {
+  status?: SupportCaseStatus
+  priority?: SupportCasePriority
+  assigned_to?: string
+  escalation_status?: 'pending' | 'acknowledged' | 'resolved'
+  referral_status?: SupportReferral['status']
+  query?: string
+}
+
+export interface SupportCaseInput {
+  title: string
+  description: string
+  category: string
+  priority: SupportCasePriority
+}
+
+export async function getSupportCases(
+  filters: SupportCaseFilters = {},
+): Promise<SupportCase[]> {
+  const search = new URLSearchParams()
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) search.set(key, value)
+  })
+  const suffix = search.size ? `?${search.toString()}` : ''
+  const response = await checkedJson<{ cases: SupportCase[] }>(
+    await request(`/api/v1/support/cases${suffix}`),
+    'Support case lookup failed',
+  )
+  return response.cases
+}
+
+export async function createSupportCase(
+  input: SupportCaseInput,
+): Promise<SupportCaseDetail> {
+  return checkedJson(
+    await request('/api/v1/support/cases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    'Support case creation failed',
+  )
+}
+
+export async function getSupportCase(caseId: string): Promise<SupportCaseDetail> {
+  return checkedJson(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}`),
+    'Support case lookup failed',
+  )
+}
+
+export async function updateSupportCase(
+  caseId: string,
+  updates: Partial<Pick<SupportCase, 'title' | 'description' | 'category' | 'priority' | 'status'>>,
+): Promise<SupportCaseDetail> {
+  return checkedJson(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updates),
+    }),
+    'Support case update failed',
+  )
+}
+
+export async function assignSupportCase(
+  caseId: string,
+  assigneeId: string,
+): Promise<SupportCaseDetail> {
+  return checkedJson(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}/assignment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assignee_id: assigneeId }),
+    }),
+    'Support case assignment failed',
+  )
+}
+
+export async function addSupportCaseNote(
+  caseId: string,
+  content: string,
+): Promise<void> {
+  await checkedJson(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    }),
+    'Support case note could not be saved',
+  )
+}
+
+export async function createSupportEscalation(
+  caseId: string,
+  reason: string,
+  recipientId: string,
+): Promise<void> {
+  await checkedJson(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}/escalations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, recipient_id: recipientId }),
+    }),
+    'Support escalation could not be created',
+  )
+}
+
+export async function getSupportReferralCategories(): Promise<string[]> {
+  const response = await checkedJson<{ categories: string[] }>(
+    await request('/api/v1/support/referral-categories'),
+    'Referral category lookup failed',
+  )
+  return response.categories
+}
+
+export async function getSupportEscalationRecipients(): Promise<string[]> {
+  const response = await checkedJson<{ recipients: string[] }>(
+    await request('/api/v1/support/escalation-recipients'),
+    'Escalation recipient lookup failed',
+  )
+  return response.recipients
+}
+
+export async function transitionSupportEscalation(
+  escalationId: string,
+  action: 'acknowledge' | 'resolve',
+): Promise<void> {
+  await checkedJson(
+    await request(
+      `/api/v1/support/escalations/${encodeURIComponent(escalationId)}/${action}`,
+      { method: 'POST' },
+    ),
+    'Support escalation update failed',
+  )
+}
+
+export async function createSupportReferral(
+  caseId: string,
+  input: { reason: string; category: string; contextual_summary: string },
+): Promise<SupportReferral> {
+  const response = await checkedJson<{ referral: SupportReferral }>(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}/referrals`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+    'Investigator referral could not be submitted',
+  )
+  return response.referral
+}
+
+export async function getSupportCaseReferrals(caseId: string): Promise<SupportReferral[]> {
+  const response = await checkedJson<{ referrals: SupportReferral[] }>(
+    await request(`/api/v1/support/cases/${encodeURIComponent(caseId)}/referrals`),
+    'Support referral lookup failed',
+  )
+  return response.referrals
+}
+
+export async function respondToSupportReferral(
+  referralId: string,
+  responseText: string,
+): Promise<SupportReferral> {
+  const response = await checkedJson<{ referral: SupportReferral }>(
+    await request(`/api/v1/support/referrals/${encodeURIComponent(referralId)}/responses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ response: responseText }),
+    }),
+    'Referral response could not be saved',
+  )
+  return response.referral
+}
+
+export async function getInvestigatorReferrals(
+  status?: SupportReferral['status'],
+): Promise<SupportReferral[]> {
+  const suffix = status ? `?status=${encodeURIComponent(status)}` : ''
+  const response = await checkedJson<{ referrals: SupportReferral[] }>(
+    await request(`/api/v1/investigator/referrals${suffix}`),
+    'Investigator referral lookup failed',
+  )
+  return response.referrals
+}
+
+export async function getInvestigatorReferral(referralId: string): Promise<SupportReferral> {
+  return checkedJson(
+    await request(`/api/v1/investigator/referrals/${encodeURIComponent(referralId)}`),
+    'Investigator referral lookup failed',
+  )
+}
+
+export async function performInvestigatorReferralAction(
+  referralId: string,
+  action: 'review' | 'accept' | 'reject' | 'request-information' | 'complete',
+  reason?: string,
+): Promise<SupportReferral> {
+  const body = action === 'reject' || action === 'request-information'
+    ? JSON.stringify({ reason })
+    : undefined
+  return checkedJson(
+    await request(
+      `/api/v1/investigator/referrals/${encodeURIComponent(referralId)}/${action}`,
+      {
+        method: 'POST',
+        ...(body ? {
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        } : {}),
+      },
+    ),
+    'Investigator referral action failed',
+  )
+}
+
+export async function assignInvestigatorReferral(
+  referralId: string,
+  investigatorId: string,
+): Promise<SupportReferral> {
+  return checkedJson(
+    await request(`/api/v1/investigator/referrals/${encodeURIComponent(referralId)}/assignment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ investigator_id: investigatorId }),
+    }),
+    'Investigator referral assignment failed',
   )
 }
 

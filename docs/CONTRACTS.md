@@ -92,11 +92,49 @@ authorized Support manager before lifecycle controls are available.
 `GET /api/v1/support/overview` is a Support-only dashboard endpoint. It requires
 `fraud:support` and `support:conversation:read`, and returns only a count and
 recent title/timestamp metadata from the authenticated subject's own
-conversations, plus explicit unavailable/not-configured states for customer
-lookup, policy documents, and policy retrieval. It does not resolve the fraud
-database, investigator agent, or graph services. Customer lookup is not
-implemented pending approval of its data source, field allowlist, masking, and
+conversations, plus case, pending-escalation, active-referral counts, and
+recent activity scoped to cases created by or assigned to that subject. It
+reports explicit unavailable/not-configured states for customer lookup, policy
+documents, and policy retrieval. It does not resolve the fraud database,
+investigator agent, or graph services. Customer lookup is not implemented
+pending approval of its data source, field allowlist, masking, and
 customer-level entitlements.
+
+Support operations use a dedicated SQLite store configured by
+`SUPPORT_OPERATIONS_DB_PATH` (default
+`data/support_operations/support_operations.sqlite3`). The versioned schema
+stores Support cases, internal notes, activity, assignment history,
+escalations, and explicit fraud referrals. Case reads are restricted to cases
+the authenticated Support subject created or is assigned. Case request models
+reject extra fields, including customer references; no existing fraud
+customer, transaction, account, alert, risk, investigation, or graph service is
+used by these routes.
+
+| Route | Authorization | Purpose |
+|---|---|---|
+| `GET /api/v1/support/cases` | Support + `fraud:support` | List owned/assigned cases; filter by status, priority, assignee, escalation/referral status, or search text |
+| `POST /api/v1/support/cases` | Support + `fraud:support` | Create and assign a case to its authenticated creator |
+| `GET/PATCH /api/v1/support/cases/{case_id}` | Support + `fraud:support` | Read or update an owned/assigned case |
+| `POST /api/v1/support/cases/{case_id}/assignment` | Support + `fraud:support`; target-specific scope to assign another identity | Assign a case; creator and current assignee access remain subject-scoped |
+| `POST /api/v1/support/cases/{case_id}/notes` | Support + `fraud:support` | Add an internal note visible only to authorized Support case participants |
+| `POST /api/v1/support/cases/{case_id}/escalations` | Support + `fraud:support` | Escalate only to configured recipient identities |
+| `GET /api/v1/support/escalation-recipients` | Support + `fraud:support` | List configured escalation recipient identifiers |
+| `POST /api/v1/support/escalations/{id}/acknowledge` or `/resolve` | Configured recipient or matching `support:escalation:manage:<recipient>` | Change escalation state |
+| `POST /api/v1/support/cases/{case_id}/referrals` | Support + `fraud:support` | Submit an explicit, allowlisted referral using a configured category |
+| `GET /api/v1/investigator/referrals` and `GET /{referral_id}` | Investigator + `fraud:investigator` | Read submitted referral fields and referral history only |
+| `POST /api/v1/investigator/referrals/{id}/{action}` | Investigator + `fraud:investigator` | Review, accept, reject, request information, or complete a referral |
+| `POST /api/v1/support/referrals/{id}/responses` | Support + `fraud:support` and case ownership | Respond to an Investigator information request |
+
+`SUPPORT_FRAUD_REFERRAL_CATEGORIES` and
+`SUPPORT_ESCALATION_RECIPIENTS` default to empty. Referral submission and
+escalation creation remain unavailable until approved values are configured.
+Assigning a case to another employee requires
+`support:case:assign:<normalized-identity>`; assigning an accepted referral to
+another Investigator requires `fraud:referral:assign:<normalized-identity>`.
+No synthetic identity is granted these target-specific scopes. A referral
+contains only its explicitly submitted reason, configured category, and
+contextual summary; Support notes are never projected into Investigator
+responses, and creating a referral never creates an investigation.
 
 Conversation authorization is split by role. Support uses
 `support:conversation:read` and `support:conversation:write`; investigators use
@@ -106,11 +144,13 @@ Conversation scopes do not grant customer-data access.
 
 | Surface | Principal and scope | Current behavior |
 |---|---|---|
-| Support overview | Support + `support:conversation:read` | Own-conversation metadata and explicit blocked/unavailable feature states |
+| Support overview | Support + `support:conversation:read` | Own-conversation metadata, owned/assigned case counts and activity, and explicit blocked/unavailable feature states |
 | Support chat | Support + `fraud:support` | Grounded answer with citations or safe no-evidence response using approved Support documents only |
 | Support policy reads/search | Support + `fraud:support` | Approved catalog content only; pending documents are hidden from ordinary Support |
 | Support policy management | Support + `support:policy:manage` | Upload/replacement starts pending; approval/reindex/delete audited; scope not assigned to synthetic identities |
 | Support conversations | Support + `support:conversation:read/write` | Subject-owned conversation history |
+| Support case operations | Support + `fraud:support` plus ownership filters | Owned/assigned cases, internal notes, configured escalations, explicit referrals |
+| Investigator referral inbox | Investigator + `fraud:investigator` | Explicit referral payload and lifecycle only; no Support notes |
 | Shared system status | Authenticated subject + `fraud:status:read` | Support currently has this scope; business confirmation is pending |
 | Support customer lookup | None | Not implemented; approval decisions remain blocking |
 | Investigator customer reads | Investigator + per-customer scope or `fraud:customer:*` | Existing protected investigator capability |

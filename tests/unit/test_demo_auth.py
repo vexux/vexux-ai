@@ -11,10 +11,13 @@ from api.authentication import (
 from api.main import (
     app,
     get_conversation_store,
+    get_support_operations_service,
     get_support_policy_reader_service,
     get_support_policy_service_factory,
 )
 from api.conversation_store import SQLiteConversationStore
+from apps.support.operations.service import SupportOperationsService
+from apps.support.operations.store import SupportOperationsStore
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
 from core.audit_logger import clear_events, get_events
 from core.config import load_auth_config_from_env
@@ -120,6 +123,9 @@ def test_support_overview_is_owner_scoped_and_excludes_messages(
     store = SQLiteConversationStore(tmp_path / "support-overview.db")
     original_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_conversation_store] = lambda: store
+    app.dependency_overrides[get_support_operations_service] = lambda: (
+        SupportOperationsService(SupportOperationsStore(tmp_path / "operations.db"))
+    )
     app.dependency_overrides[get_support_policy_reader_service] = lambda: (
         SimpleNamespace(overview=lambda: {
             "approved_policy_count": 0,
@@ -179,6 +185,10 @@ def test_support_overview_is_owner_scoped_and_excludes_messages(
     result = response.json()
     assert result == {
         "conversation_count": 2,
+        "case_count": 0,
+        "open_case_count": 0,
+        "pending_escalation_count": 0,
+        "active_referral_count": 0,
         "recent_activity": [{
             "title": "My Support conversation",
             "updated_at": "2026-12-08T10:05:00+00:00",

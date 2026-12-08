@@ -122,6 +122,72 @@ def test_support_policy_settings_are_loaded_and_validated(monkeypatch, tmp_path)
     assert configured.support_policy_chunk_overlap == 120
 
 
+def test_support_operations_settings_default_closed_and_load_approved_values(
+    monkeypatch, tmp_path
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MODEL_PROVIDER=fake\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "_ENV_FILE", env_file)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    for name in (
+        "SUPPORT_OPERATIONS_DB_PATH",
+        "SUPPORT_FRAUD_REFERRAL_CATEGORIES",
+        "SUPPORT_ESCALATION_RECIPIENTS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    defaults = load_config_from_env()
+    assert defaults.support_operations_db_path == str(
+        config_module._DEFAULT_SUPPORT_OPERATIONS_DB_PATH
+    )
+    assert defaults.support_fraud_referral_categories == ()
+    assert defaults.support_escalation_recipients == ()
+
+    database = tmp_path / "operations.sqlite3"
+    monkeypatch.setenv("SUPPORT_OPERATIONS_DB_PATH", str(database))
+    monkeypatch.setenv(
+        "SUPPORT_FRAUD_REFERRAL_CATEGORIES",
+        "suspicious_activity, account_question",
+    )
+    monkeypatch.setenv(
+        "SUPPORT_ESCALATION_RECIPIENTS",
+        "support-supervisor,team.lead",
+    )
+    configured = load_config_from_env()
+    assert configured.support_operations_db_path == str(database)
+    assert configured.support_fraud_referral_categories == (
+        "suspicious_activity",
+        "account_question",
+    )
+    assert configured.support_escalation_recipients == (
+        "support-supervisor",
+        "team.lead",
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SUPPORT_FRAUD_REFERRAL_CATEGORIES", "Suspicious Activity"),
+        ("SUPPORT_FRAUD_REFERRAL_CATEGORIES", "suspicious,suspicious"),
+        ("SUPPORT_ESCALATION_RECIPIENTS", "invalid recipient"),
+        ("SUPPORT_ESCALATION_RECIPIENTS", "lead,lead"),
+        ("SUPPORT_ESCALATION_RECIPIENTS", "Lead,lead"),
+    ],
+)
+def test_support_operations_reject_invalid_approval_configuration(
+    monkeypatch, tmp_path, name, value
+):
+    env_file = tmp_path / ".env"
+    env_file.write_text("MODEL_PROVIDER=fake\n", encoding="utf-8")
+    monkeypatch.setattr(config_module, "_ENV_FILE", env_file)
+    monkeypatch.setenv("MODEL_PROVIDER", "fake")
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError):
+        load_config_from_env()
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [

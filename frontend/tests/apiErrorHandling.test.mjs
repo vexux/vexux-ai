@@ -223,6 +223,10 @@ test('Support overview uses its dedicated safe API response', async () => {
   const originalFetch = globalThis.fetch
   const expected = {
     conversation_count: 2,
+    case_count: 1,
+    open_case_count: 1,
+    pending_escalation_count: 0,
+    active_referral_count: 0,
     approved_policy_count: 0,
     recent_activity: [{
       title: 'Internal policy question',
@@ -240,6 +244,154 @@ test('Support overview uses its dedicated safe API response', async () => {
   try {
     const { getSupportOverview } = await apiPromise
     assert.deepEqual(await getSupportOverview(), expected)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Support case filters are sent to the owner-scoped case API', async () => {
+  const originalFetch = globalThis.fetch
+  let requestedUrl
+  globalThis.fetch = async (url, init) => {
+    requestedUrl = new URL(url)
+    assert.equal(init.credentials, 'include')
+    return apiResponse(200, { cases: [] })
+  }
+  try {
+    const { getSupportCases } = await apiPromise
+    assert.deepEqual(await getSupportCases({
+      query: 'access issue',
+      status: 'open',
+      priority: 'high',
+      referral_status: 'submitted',
+    }), [])
+    assert.equal(requestedUrl.pathname, '/api/v1/support/cases')
+    assert.equal(requestedUrl.searchParams.get('query'), 'access issue')
+    assert.equal(requestedUrl.searchParams.get('status'), 'open')
+    assert.equal(requestedUrl.searchParams.get('priority'), 'high')
+    assert.equal(requestedUrl.searchParams.get('referral_status'), 'submitted')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Support case creation omits customer references and submits only the case contract', async () => {
+  const originalFetch = globalThis.fetch
+  let requestBody
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/v1/support/cases')
+    requestBody = JSON.parse(init.body)
+    return apiResponse(201, {
+      case_id: 'case-1',
+      title: 'Account access',
+      description: 'A customer reports an access issue.',
+      category: 'account_support',
+      priority: 'normal',
+      status: 'open',
+      created_by: 'support',
+      assigned_to: 'support',
+      customer_reference: null,
+      created_at: '2026-12-08T10:00:00+00:00',
+      updated_at: '2026-12-08T10:00:00+00:00',
+      resolved_at: null,
+      notes: [],
+      activity: [],
+      assignments: [],
+      escalations: [],
+      referrals: [],
+    })
+  }
+  try {
+    const { createSupportCase } = await apiPromise
+    const created = await createSupportCase({
+      title: 'Account access',
+      description: 'A customer reports an access issue.',
+      category: 'account_support',
+      priority: 'normal',
+    })
+    assert.equal(created.case_id, 'case-1')
+    assert.deepEqual(requestBody, {
+      title: 'Account access',
+      description: 'A customer reports an access issue.',
+      category: 'account_support',
+      priority: 'normal',
+    })
+    assert.equal(Object.hasOwn(requestBody, 'customer_reference'), false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Investigator referral actions use the dedicated Investigator API', async () => {
+  const originalFetch = globalThis.fetch
+  let requestUrl
+  let requestBody
+  globalThis.fetch = async (url, init) => {
+    requestUrl = new URL(url)
+    requestBody = JSON.parse(init.body)
+    return apiResponse(200, {
+      referral_id: 'referral-1',
+      case_id: 'case-1',
+      reason: 'Customer requested review',
+      category: 'suspicious_activity',
+      contextual_summary: 'Customer-described contact.',
+      created_by: 'support',
+      created_at: '2026-12-08T10:00:00+00:00',
+      status: 'rejected',
+      assigned_investigator: 'investigator',
+      updated_at: '2026-12-08T10:01:00+00:00',
+      history: [],
+    })
+  }
+  try {
+    const { performInvestigatorReferralAction } = await apiPromise
+    const result = await performInvestigatorReferralAction(
+      'referral-1',
+      'reject',
+      'Not enough information',
+    )
+    assert.equal(result.status, 'rejected')
+    assert.equal(requestUrl.pathname, '/api/v1/investigator/referrals/referral-1/reject')
+    assert.deepEqual(requestBody, { reason: 'Not enough information' })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('Investigator referral detail loads workflow history from its protected endpoint', async () => {
+  const originalFetch = globalThis.fetch
+  let requestUrl
+  const history = [{
+    event_id: 'event-1',
+    actor_id: 'investigator',
+    event_type: 'start_review',
+    from_status: 'submitted',
+    to_status: 'under_review',
+    message: null,
+    created_at: '2026-12-08T10:01:00+00:00',
+  }]
+  globalThis.fetch = async (url, init) => {
+    requestUrl = new URL(url)
+    assert.equal(init.credentials, 'include')
+    return apiResponse(200, {
+      referral_id: 'referral-1',
+      case_id: 'case-1',
+      reason: 'Customer requested review',
+      category: 'suspicious_activity',
+      contextual_summary: 'Synthetic test context.',
+      created_by: 'support',
+      created_at: '2026-12-08T10:00:00+00:00',
+      status: 'under_review',
+      assigned_investigator: 'investigator',
+      updated_at: '2026-12-08T10:01:00+00:00',
+      history,
+    })
+  }
+  try {
+    const { getInvestigatorReferral } = await apiPromise
+    const result = await getInvestigatorReferral('referral-1')
+    assert.equal(requestUrl.pathname, '/api/v1/investigator/referrals/referral-1')
+    assert.deepEqual(result.history, history)
   } finally {
     globalThis.fetch = originalFetch
   }

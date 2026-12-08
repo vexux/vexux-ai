@@ -95,6 +95,34 @@ The workflow owns conditional fraud-specific continuation and bounded
 replanning under `apps/fraud/`; it does not alter the generic Agent scheduler or
 move factual correlation into a model.
 
+## Support operational workflows
+
+Support operations are an application capability isolated under
+`apps/support/operations/`, composed through `core/composition.py` and
+accessed through role-specific API dependencies. Its versioned SQLite database
+(`SUPPORT_OPERATIONS_DB_PATH`) is separate from the fraud and conversation
+stores. Transactional records include Support cases, participant assignments,
+internal notes, activity, escalation state, explicit fraud referrals, referral
+history, and durable operation audit events.
+
+Case access is restricted in the database query to the authenticated creator
+or current assignee. Investigator referral routes require the Investigator
+principal and expose only explicitly submitted referral fields and referral
+history; they never join or return Support notes. Support does not receive
+Investigator customer, transaction, account, balance, risk, alert, graph, or
+investigation services through this workflow. Creating a referral does not
+create an investigation; an Investigator must explicitly review and accept it.
+
+Referral categories and escalation-recipient identities are configuration
+inputs (`SUPPORT_FRAUD_REFERRAL_CATEGORIES` and
+`SUPPORT_ESCALATION_RECIPIENTS`) and default to empty. The application does not
+invent team/supervisor mappings or synthetic identities for those values.
+Cross-identity case or referral assignment requires a matching explicit
+target-specific scope. The Support dashboard reads only owner/assignee-scoped
+case counts and activity plus its existing Support conversation and policy
+metadata. Customer-profile access remains blocked pending approval of an
+authoritative source, permitted fields, masking, and customer entitlements.
+
 The fraud API asks that workflow for an intent plan before execution. Explicit
 investigations remain on the deterministic investigation path; targeted SQL
 and graph questions execute bounded, parameterized operations through the same

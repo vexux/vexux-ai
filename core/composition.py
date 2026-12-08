@@ -135,6 +135,20 @@ def create_support_policy_service(config=None):
     )
 
 
+def create_support_operations_service(config=None):
+    """Compose durable Support cases and controlled referral workflows."""
+    from apps.support.operations.service import SupportOperationsService
+    from apps.support.operations.store import SupportOperationsStore
+    from core.config import get_config
+
+    config = config or get_config()
+    return SupportOperationsService(
+        SupportOperationsStore(config.support_operations_db_path),
+        referral_categories=config.support_fraud_referral_categories,
+        escalation_recipients=config.support_escalation_recipients,
+    )
+
+
 def create_agent(rag_documents_path=None, *, enable_rag=True):
 
     # -------------------------

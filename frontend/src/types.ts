@@ -132,6 +132,10 @@ export interface SystemStatus {
 
 export interface SupportOverview {
   conversation_count: number
+  case_count: number
+  open_case_count: number
+  pending_escalation_count: number
+  active_referral_count: number
   approved_policy_count: number
   recent_activity: {
     title: string
@@ -140,6 +144,107 @@ export interface SupportOverview {
   customer_lookup_state: 'pending_approval'
   policy_library_state: 'not_configured' | 'available' | 'indexing' | 'degraded'
   knowledge_retrieval_state: 'available' | 'unavailable'
+}
+
+export type SupportCaseStatus =
+  | 'open'
+  | 'in_progress'
+  | 'pending'
+  | 'resolved'
+  | 'closed'
+
+export type SupportCasePriority = 'low' | 'normal' | 'high' | 'urgent'
+
+export interface SupportCase {
+  case_id: string
+  title: string
+  description: string
+  category: string
+  priority: SupportCasePriority
+  status: SupportCaseStatus
+  created_by: string
+  assigned_to: string | null
+  customer_reference: null
+  created_at: string
+  updated_at: string
+  resolved_at: string | null
+}
+
+export interface SupportCaseNote {
+  note_id: string
+  author_id: string
+  content: string
+  created_at: string
+}
+
+export interface SupportCaseDetail extends SupportCase {
+  notes: SupportCaseNote[]
+  activity: {
+    activity_id: string
+    actor_id: string
+    event_type: string
+    from_value: string | null
+    to_value: string | null
+    created_at: string
+  }[]
+  assignments: {
+    assignment_id: string
+    assigned_by: string
+    previous_assignee: string | null
+    new_assignee: string | null
+    created_at: string
+  }[]
+  escalations: {
+    escalation_id: string
+    recipient_id: string
+    status: 'pending' | 'acknowledged' | 'resolved'
+    created_by: string
+    created_at: string
+    updated_at: string
+    resolved_at: string | null
+  }[]
+  referrals: {
+    referral_id: string
+    category: string
+    status:
+      | 'submitted'
+      | 'under_review'
+      | 'accepted'
+      | 'rejected'
+      | 'more_information_requested'
+      | 'completed'
+    created_at: string
+    updated_at: string
+  }[]
+}
+
+export interface SupportReferral {
+  referral_id: string
+  case_id: string
+  reason: string
+  category: string
+  contextual_summary?: string
+  created_by: string
+  created_at: string
+  status:
+    | 'submitted'
+    | 'under_review'
+    | 'accepted'
+    | 'rejected'
+    | 'more_information_requested'
+    | 'completed'
+  assigned_investigator: string | null
+  updated_at: string
+  latest_information_request?: string | null
+  history?: {
+    event_id: string
+    actor_id: string
+    event_type: string
+    from_status: string | null
+    to_status: string | null
+    message: string | null
+    created_at: string
+  }[]
 }
 
 export interface SupportPolicyCitation {
