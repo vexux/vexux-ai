@@ -1,4 +1,6 @@
+import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 from starlette.authentication import AuthCredentials, SimpleUser
 from starlette.requests import Request
 
@@ -6,6 +8,8 @@ from api.main import app, _principal_session_id
 from api.security import (
     AuthenticatedPrincipal,
     get_authenticated_principal,
+    get_investigator_principal,
+    get_support_principal,
 )
 from apps.fraud.policy import FraudPolicy
 from core.contracts.execution import AgentContext, Task
@@ -17,10 +21,14 @@ from core.knowledge.registry import KnowledgeSourceRegistry
 def _principal(*scopes):
     scopes = frozenset(scopes)
     actor = (
-        "investigator"
+        "support_user"
+        if "fraud:support" in scopes
+        else "investigator"
         if "fraud:investigator" in scopes
-        else "support_user"
+        else None
     )
+    if actor is None:
+        raise ValueError("A test principal requires a supported role scope.")
     role = (
         "fraud:investigator"
         if actor == "investigator"
@@ -71,6 +79,27 @@ def test_authenticated_asgi_identity_builds_scoped_security_context():
     assert principal.security_context.claims["subject"] == "verified-user"
     assert principal.security_context.claims["customer_ids"] == ("C1001",)
     assert principal.has_global_customer_access is False
+
+
+def test_support_identity_is_not_an_investigator_even_with_both_role_scopes():
+    principal = get_authenticated_principal(_request_with_identity([
+        "fraud:support",
+        "fraud:investigator",
+    ]))
+
+    assert principal.actor_id == "support_user"
+    with pytest.raises(HTTPException) as investigator_error:
+        get_investigator_principal(principal)
+    assert investigator_error.value.status_code == 403
+
+
+def test_support_dependency_requires_support_role_and_scope():
+    support = _principal("fraud:support", "support:conversation:read")
+
+    assert get_support_principal(support) is support
+    with pytest.raises(HTTPException) as error:
+        get_support_principal(_principal("fraud:investigator"))
+    assert error.value.status_code == 403
 
 
 def test_conversation_session_namespace_isolated_by_authenticated_subject():

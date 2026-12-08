@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 
 function defaultRoute(scopes: string[]) {
+  if (scopes.includes('fraud:support')) return '/support'
   if (scopes.includes('fraud:dashboard:read')) return '/dashboard'
   if (scopes.includes('fraud:investigator')) return '/investigator'
   return '/status'

@@ -1,4 +1,4 @@
-import { Activity, Bot, Check, Ellipsis, LayoutDashboard, LogOut, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Activity, Bot, Check, Ellipsis, LayoutDashboard, LogOut, MessageCircle, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AuthenticatedUser } from '../api'
@@ -15,6 +15,10 @@ interface Props {
   onLogout: () => void
   canInvestigate: boolean
   canReadDashboard: boolean
+  canReadStatus: boolean
+  canUseConversations: boolean
+  isSupport: boolean
+  workspacePath: string
   conversationsLoading: boolean
 }
 
@@ -29,6 +33,10 @@ export default function Sidebar({
   onLogout,
   canInvestigate,
   canReadDashboard,
+  canReadStatus,
+  canUseConversations,
+  isSupport,
+  workspacePath,
   conversationsLoading,
 }: Props) {
   const [menuConversationId, setMenuConversationId] = useState<string | null>(null)
@@ -64,13 +72,14 @@ export default function Sidebar({
       <nav className="space-y-1">
         {canReadDashboard && <NavLink aria-label="Dashboard" title="Dashboard" to="/dashboard" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Dashboard</span></NavLink>}
         {canInvestigate && <NavLink aria-label="AI Investigator" title="AI Investigator" to="/investigator" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Bot className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">AI Investigator</span></NavLink>}
-        <NavLink aria-label="System Status" title="System Status" to="/status" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Activity className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">System Status</span></NavLink>
+        {isSupport && <NavLink aria-label="Policy Assistant" title="Policy Assistant" to={workspacePath} className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><MessageCircle className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">Policy Assistant</span></NavLink>}
+        {canReadStatus && <NavLink aria-label="System Status" title="System Status" to="/status" className={({ isActive }) => `flex items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm sm:justify-start sm:px-3 ${isActive ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-900'}`}><Activity className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">System Status</span></NavLink>}
       </nav>
-      {canInvestigate && (
+      {canUseConversations && (
         <>
-          <button aria-label="New investigation conversation" title="New investigation conversation" onClick={onNewConversation} disabled={conversationsLoading} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
+          <button aria-label={isSupport ? 'New support conversation' : 'New investigation conversation'} title={isSupport ? 'New support conversation' : 'New investigation conversation'} onClick={onNewConversation} disabled={conversationsLoading} className="mt-5 flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-2 py-2 text-sm text-slate-200 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"><Plus className="h-4 w-4 shrink-0" /><span className="hidden sm:inline">New conversation</span></button>
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
-            <p className="hidden px-3 pb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:block">Conversations</p>
+            <p className="hidden px-3 pb-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 sm:block">{isSupport ? 'Support conversations' : 'Conversations'}</p>
             <div className="space-y-1">
               {conversations.map((conversation) => {
                 const editing = editingConversationId === conversation.id
@@ -154,7 +163,7 @@ export default function Sidebar({
               })}
             </div>
           </div>
-          <div className="mt-2 hidden px-2 text-[11px] text-slate-500 sm:block">Investigator workspace</div>
+          <div className="mt-2 hidden px-2 text-[11px] text-slate-500 sm:block">{isSupport ? 'Support workspace' : 'Investigator workspace'}</div>
         </>
       )}
       <div className="mt-auto border-t border-slate-800 pt-3">

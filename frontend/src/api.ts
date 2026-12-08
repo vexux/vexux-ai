@@ -88,6 +88,12 @@ export interface AuthSession {
   csrf_token: string
 }
 
+export interface SupportChatResponse {
+  request_id: string
+  success: boolean
+  output: string
+}
+
 export interface AuthConfiguration {
   auth_mode: string
   demo_enabled: boolean
@@ -284,6 +290,31 @@ export async function investigate(query: string, sessionId: string) {
       },
       metadata: { failure_category: category },
     } satisfies FraudResponse
+  }
+}
+
+export async function supportChat(query: string): Promise<SupportChatResponse> {
+  const response = await checkedJson<unknown>(
+    await request('/api/v1/support/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+    }),
+    'Support chat request failed',
+  )
+  if (
+    !isRecord(response)
+    || typeof response.request_id !== 'string'
+    || !response.request_id.trim()
+    || typeof response.success !== 'boolean'
+    || typeof response.output !== 'string'
+  ) {
+    throw new ApiRequestError('malformed_response')
+  }
+  return {
+    request_id: response.request_id,
+    success: response.success,
+    output: response.output,
   }
 }
 

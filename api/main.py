@@ -16,7 +16,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from api.security import AuthenticatedPrincipal, get_authenticated_principal
-from api.security import get_investigator_principal, get_status_principal
+from api.security import (
+    get_conversation_read_principal,
+    get_conversation_write_principal,
+    get_investigator_principal,
+    get_status_principal,
+    get_support_principal,
+)
 from api.conversation_store import (
     ConversationConflictError,
     ConversationLimitError,
@@ -131,6 +137,10 @@ class AgentRunRequest(BaseModel):
     delegations: Optional[list[dict[str, Any]]] = None
 
 
+class SupportChatRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=10_000)
+
+
 class AgentRunResponse(BaseModel):
     request_id: str
     session_id: Optional[str] = None
@@ -151,6 +161,12 @@ class LegacyAgentRunResponse(BaseModel):
     output: Any = None
     error: Optional[str] = None
     trace: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SupportChatResponse(BaseModel):
+    request_id: str
+    success: bool
+    output: str
 
 
 class FraudInvestigationRequest(BaseModel):
@@ -581,10 +597,9 @@ def demo_logout(
 
 @app.get("/api/v1/conversations", response_model=list[ConversationPayload])
 def list_conversations(
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_read_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:read")
     try:
         return store.ensure_for_owner(_conversation_owner_id(principal))
     except Exception as exc:
@@ -598,10 +613,9 @@ def list_conversations(
 )
 def create_conversation(
     payload: ConversationPayload,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_write_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:write")
     data = _conversation_dict(payload)
     try:
         return store.create_for_owner(
@@ -618,10 +632,9 @@ def create_conversation(
 )
 def get_conversation(
     conversation_id: str,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_read_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:read")
     try:
         return store.get_for_owner(_conversation_owner_id(principal), conversation_id)
     except Exception as exc:
@@ -635,10 +648,9 @@ def get_conversation(
 def update_conversation(
     conversation_id: str,
     payload: ConversationPayload,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_write_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:write")
     if payload.id != conversation_id:
         raise HTTPException(status_code=422, detail="Conversation ID does not match the URL.")
     data = _conversation_dict(payload)
@@ -659,10 +671,9 @@ def update_conversation(
 def rename_conversation(
     conversation_id: str,
     payload: ConversationRenameRequest,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_write_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:write")
     title = " ".join(payload.title.split())
     if not title:
         raise HTTPException(status_code=422, detail="Conversation title cannot be blank.")
@@ -684,10 +695,9 @@ def rename_conversation(
 def append_conversation_message(
     conversation_id: str,
     payload: ConversationMessagePayload,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_write_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:write")
     message = (
         payload.model_dump(exclude_none=True)
         if hasattr(payload, "model_dump")
@@ -710,15 +720,49 @@ def append_conversation_message(
 )
 def delete_conversation(
     conversation_id: str,
-    principal: AuthenticatedPrincipal = Depends(get_authenticated_principal),
+    principal: AuthenticatedPrincipal = Depends(get_conversation_write_principal),
     store: SQLiteConversationStore = Depends(get_conversation_store),
 ):
-    principal.require_scope("fraud:conversation:write")
     try:
         store.delete_for_owner(_conversation_owner_id(principal), conversation_id)
     except Exception as exc:
         raise _conversation_store_error(exc) from exc
     return Response(status_code=204)
+
+
+@app.post("/api/v1/support/chat", response_model=SupportChatResponse)
+def support_chat(
+    payload: SupportChatRequest,
+    principal: AuthenticatedPrincipal = Depends(get_support_principal),
+):
+    """Expose the Support chat boundary without accessing unapproved sources."""
+    request_id = str(uuid.uuid4())
+    if is_support_customer_data_request(payload.query):
+        raise HTTPException(
+            status_code=403,
+            detail="Support access is limited to general guidance.",
+        )
+    emit_audit(make_event(
+        "request_started",
+        request_id=request_id,
+        status="started",
+        metadata={"endpoint": "support_chat", "actor_id": principal.actor_id},
+    ))
+    emit_audit(make_event(
+        "request_completed",
+        request_id=request_id,
+        status="completed",
+        metadata={"endpoint": "support_chat", "response_kind": "corpus_unavailable"},
+    ))
+    return SupportChatResponse(
+        request_id=request_id,
+        success=False,
+        output=(
+            "Support policy responses are not enabled because an approved "
+            "policy reference corpus has not been configured. No customer "
+            "information is available through this assistant."
+        ),
+    )
 
 
 @app.post("/api/v1/agent/run", response_model=LegacyAgentRunResponse)

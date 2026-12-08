@@ -6,9 +6,11 @@ import ChatWorkspace from './components/ChatWorkspace'
 import Dashboard from './components/Dashboard'
 import LoginPage from './components/LoginPage'
 import Sidebar from './components/Sidebar'
+import SupportWorkspace from './components/SupportWorkspace'
 import SystemStatusPage from './components/SystemStatus'
 
 function defaultRoute(scopes: string[]) {
+  if (scopes.includes('fraud:support')) return '/support'
   if (scopes.includes('fraud:dashboard:read')) return '/dashboard'
   if (scopes.includes('fraud:investigator')) return '/investigator'
   return '/status'
@@ -21,14 +23,16 @@ function AppShell() {
   const [logoutError, setLogoutError] = useState<string | null>(null)
   if (!user) return <Navigate to="/login" replace />
 
-  const canInvestigate = user.scopes.includes('fraud:investigator')
-  const canReadDashboard = user.scopes.includes('fraud:dashboard:read')
+  const isSupport = user.scopes.includes('fraud:support')
+  const canInvestigate = !isSupport && user.scopes.includes('fraud:investigator')
+  const canReadDashboard = !isSupport && user.scopes.includes('fraud:dashboard:read')
+  const workspacePath = isSupport ? '/support' : '/investigator'
   const deleteConversation = (id: string) => {
     const conversation = conversations.conversations.find((item) => item.id === id)
     if (!conversation || !window.confirm(`Delete "${conversation.title}"? This cannot be undone.`)) return
     const deletingActive = conversations.activeId === id
     void conversations.deleteConversation(id)
-    if (deletingActive) navigate('/investigator')
+    if (deletingActive) navigate(workspacePath)
   }
   const handleLogout = async () => {
     setLogoutError(null)
@@ -44,10 +48,10 @@ function AppShell() {
       <Sidebar
         conversations={conversations.conversations}
         activeId={conversations.activeId}
-        onSelectConversation={(id) => { conversations.selectConversation(id); navigate('/investigator') }}
+        onSelectConversation={(id) => { conversations.selectConversation(id); navigate(workspacePath) }}
         onNewConversation={() => {
           void conversations.createConversation().then((id) => {
-            if (id) navigate('/investigator')
+            if (id) navigate(workspacePath)
           })
         }}
         onRenameConversation={conversations.renameConversation}
@@ -56,6 +60,13 @@ function AppShell() {
         onLogout={() => { void handleLogout() }}
         canInvestigate={canInvestigate}
         canReadDashboard={canReadDashboard}
+        canReadStatus={user.scopes.includes('fraud:status:read')}
+        canUseConversations={
+          user.scopes.includes('support:conversation:read')
+          || user.scopes.includes('fraud:conversation:read')
+        }
+        isSupport={isSupport}
+        workspacePath={workspacePath}
         conversationsLoading={conversations.isLoading}
       />
       <div className="min-w-0 flex-1">
@@ -83,8 +94,9 @@ function AuthenticatedApplication() {
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/" element={<Navigate to={defaultRoute(user.scopes)} replace />} />
-          <Route path="/dashboard" element={user.scopes.includes('fraud:dashboard:read') ? <Dashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
-          <Route path="/investigator" element={user.scopes.includes('fraud:investigator') ? <ChatWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/dashboard" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:dashboard:read') ? <Dashboard /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/investigator" element={!user.scopes.includes('fraud:support') && user.scopes.includes('fraud:investigator') ? <ChatWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
+          <Route path="/support" element={user.scopes.includes('fraud:support') ? <SupportWorkspace /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="/status" element={user.scopes.includes('fraud:status:read') ? <SystemStatusPage /> : <Navigate to={defaultRoute(user.scopes)} replace />} />
           <Route path="*" element={<Navigate to={defaultRoute(user.scopes)} replace />} />
         </Route>

@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from api.authentication import CSRF_COOKIE, clear_demo_sessions
 from api.conversation_store import SQLiteConversationStore
 from api.main import app, get_conversation_store
+from api.security import AuthenticatedPrincipal, get_authenticated_principal
+from core.contracts.identity import SecurityContext
 
 
 ORIGIN = "http://localhost:5173"
@@ -115,6 +117,65 @@ def test_admin_and_support_conversations_are_isolated_for_all_operations(
     _login(support, "support", "test-support-password")
     assert support.get("/api/v1/conversations/support-private").status_code == 200
     assert support.get("/api/v1/conversations/admin-private").status_code == 404
+
+
+def test_support_conversation_routes_require_dedicated_scope(
+    conversation_environment,
+):
+    principal = AuthenticatedPrincipal(
+        actor_id="support_user",
+        security_context=SecurityContext(
+            actor_id="support_user",
+            roles=("fraud:support",),
+            claims={"subject": "support-without-conversation-scope"},
+            authentication_method="test-override",
+        ),
+        scopes=frozenset({"fraud:support"}),
+    )
+    original_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
+    store_calls = []
+    app.dependency_overrides[get_conversation_store] = lambda: store_calls.append(
+        "resolved"
+    )
+    try:
+        response = _client().get("/api/v1/conversations")
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+    assert response.status_code == 403
+    assert store_calls == []
+
+
+def test_support_conversation_writes_require_write_scope(conversation_environment):
+    principal = AuthenticatedPrincipal(
+        actor_id="support_user",
+        security_context=SecurityContext(
+            actor_id="support_user",
+            roles=("fraud:support",),
+            claims={"subject": "support-read-only"},
+            authentication_method="test-override",
+        ),
+        scopes=frozenset({"fraud:support", "support:conversation:read"}),
+    )
+    original_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_authenticated_principal] = lambda: principal
+    store_calls = []
+    app.dependency_overrides[get_conversation_store] = lambda: store_calls.append(
+        "resolved"
+    )
+    try:
+        response = _client().post(
+            "/api/v1/conversations",
+            json=_conversation("unauthorized-write"),
+        )
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(original_overrides)
+
+    assert response.status_code == 403
+    assert store_calls == []
 
 
 def test_conversation_history_survives_store_recreation(conversation_environment):

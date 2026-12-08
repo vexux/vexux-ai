@@ -3,7 +3,6 @@ import { LoaderCircle, Send, Wifi, WifiOff } from 'lucide-react'
 import { ApiRequestError, checkHealth, investigate } from '../api'
 import type { FraudResponse } from '../types'
 import { useConversations } from '../conversations'
-import { useAuth } from '../auth'
 import {
   canRenderRagReferences,
   canRenderInvestigation,
@@ -31,8 +30,6 @@ const starters = [
 
 export default function ChatWorkspace() {
   const { activeId, activeConversation, appendMessage, isLoading, isReady } = useConversations()
-  const { user } = useAuth()
-  const supportMode = user?.role === 'support'
   const [input, setInput] = useState('')
   const [pendingConversations, setPendingConversations] = useState<Set<string>>(() => new Set())
   const [connected, setConnected] = useState<boolean | null>(null)
@@ -86,7 +83,7 @@ export default function ChatWorkspace() {
   return (
     <main className="flex h-full min-h-0 flex-col bg-slate-50">
       <header className="flex h-[72px] shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
-        <div><h1 className="text-lg font-bold text-slate-900">{supportMode ? 'Policy Assistant' : 'AI Investigator'}</h1><p className="mt-0.5 text-xs text-slate-500">{supportMode ? 'General guidance from approved policy reference material' : 'Evidence-led fraud investigation workspace'}</p></div>
+        <div><h1 className="text-lg font-bold text-slate-900">AI Investigator</h1><p className="mt-0.5 text-xs text-slate-500">Evidence-led fraud investigation workspace</p></div>
         <div className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${connected ? 'border-teal-200 bg-teal-50 text-teal-700' : connected === false ? 'border-red-200 bg-red-50 text-red-700' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>{connected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}{connected ? 'Backend connected' : connected === false ? 'Backend offline' : 'Checking'}</div>
       </header>
 
@@ -96,9 +93,9 @@ export default function ChatWorkspace() {
           {messages.length === 0 && (
             <div className="mx-auto mt-12 max-w-2xl text-center">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-600 text-xl font-bold text-white">V</div>
-              <h2 className="mt-4 text-xl font-bold text-slate-900">{supportMode ? 'Ask about investigation policies' : 'Start a fraud investigation'}</h2>
-              <p className="mt-2 text-sm text-slate-500">{supportMode ? 'Get general guidance from approved policy documents. Customer-specific information is not available to Support.' : 'Use a customer ID to retrieve authoritative customer, transaction, alert, graph, and reference evidence.'}</p>
-              {!supportMode && <div className="mt-6 grid gap-2 sm:grid-cols-2">{starters.map((prompt) => <button key={prompt} onClick={() => setInput(prompt === 'Investigate a customer' ? 'Investigate customer ' : prompt)} className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm text-slate-700 shadow-sm hover:border-blue-300 hover:bg-blue-50">{prompt}</button>)}</div>}
+              <h2 className="mt-4 text-xl font-bold text-slate-900">Start a fraud investigation</h2>
+              <p className="mt-2 text-sm text-slate-500">Use a customer ID to retrieve authoritative customer, transaction, alert, graph, and reference evidence.</p>
+              <div className="mt-6 grid gap-2 sm:grid-cols-2">{starters.map((prompt) => <button key={prompt} onClick={() => setInput(prompt === 'Investigate a customer' ? 'Investigate customer ' : prompt)} className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm text-slate-700 shadow-sm hover:border-blue-300 hover:bg-blue-50">{prompt}</button>)}</div>
             </div>
           )}
           <div className="space-y-5">
@@ -121,7 +118,7 @@ export default function ChatWorkspace() {
                   <div className="max-w-[80%] rounded-2xl rounded-br-md bg-blue-600 px-4 py-3 text-sm text-white shadow-sm">{message.text}</div>
                 ) : (
                   <div className="w-full max-w-[920px]">
-                    <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>{supportMode ? 'Vexux Policy Assistant' : 'Vexux Investigator'}</div>
+                    <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-500"><span className="flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-[10px] text-white">V</span>Vexux Investigator</div>
                     {message.text && <div role={presentation?.role ?? 'status'} aria-live={presentation?.role === 'alert' ? 'assertive' : 'polite'} className={`rounded-2xl border px-4 py-3 text-sm shadow-sm ${presentationClass}`}>{presentation && <p className="mb-1 font-semibold">{presentation.heading}</p>}{message.text}{message.response?.request_id && message.response.request_id !== 'unavailable' && <p className="mt-2 text-xs">Request ID: {message.response.request_id}</p>}</div>}
                     {message.response && !message.response.investigation && finalRequestOutcome(message.response) && !['unsupported_query', 'clarification_required', 'missing_customer', 'authorization'].includes(message.response.failure?.category ?? (typeof message.response.metadata.failure_category === 'string' ? message.response.metadata.failure_category : '')) && (
                       <p role="status" className="mt-2 text-xs font-medium text-slate-500">
@@ -191,7 +188,7 @@ export default function ChatWorkspace() {
       <div className="shrink-0 border-t border-slate-200 bg-white px-6 py-4">
         <div className="mx-auto max-w-4xl">
           <div className="flex items-end gap-2 rounded-xl border border-slate-300 bg-white p-2 shadow-sm focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
-            <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit() } }} rows={2} disabled={isLoading || !isReady} placeholder={supportMode ? 'Ask about approved investigation policies…' : 'Ask to investigate a customer or follow up…'} className="max-h-32 min-h-[44px] flex-1 resize-none border-0 px-2 py-2 text-sm outline-none disabled:bg-slate-50" />
+            <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit() } }} rows={2} disabled={isLoading || !isReady} placeholder="Ask to investigate a customer or follow up…" className="max-h-32 min-h-[44px] flex-1 resize-none border-0 px-2 py-2 text-sm outline-none disabled:bg-slate-50" />
             <button onClick={() => void submit()} disabled={isLoading || !isReady || !input.trim() || executing} className="mb-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
           </div>
           <div className="mt-2 text-[11px] text-slate-400">Enter to send · Shift+Enter for a new line · Session memory is in-process only</div>
