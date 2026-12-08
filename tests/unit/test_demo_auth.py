@@ -548,6 +548,7 @@ def test_support_uses_separate_chat_route_without_investigator_access(
         "Show payment records",
         "Review risk scores",
         "What is the procedure for analyzing account activity?",
+        "What is the policy for this risk score?",
         "Retrieve C-1001",
         "Retrieve C 1001",
     ],

@@ -5172,7 +5172,8 @@ Security review and correction
 - Tightened the guard to recognize indirect data requests across customer,
   account, transaction, payment, alert, balance, risk, case, graph, device,
   record, history, and activity terms; added common display/review/summary
-  actions and accepted `C-1001`/`C 1001`-style identifiers.
+  actions, direct references such as “this risk score”, and accepted
+  `C-1001`/`C 1001`-style identifiers.
 - Preserved explicit general policy/procedure questions that do not refer to
   particular customer data. No customer retrieval, new data source, Loan-AI
   integration, or Support access to Investigator APIs was added.
@@ -5241,13 +5242,16 @@ Verification commands and outcomes
 ----------------------------------
 - Targeted backend security/regression suite:
   `.\.venv\Scripts\python.exe -m pytest -q tests\unit\test_policy.py tests\unit\test_demo_auth.py tests\unit\test_api_security.py tests\unit\test_conversation_ownership.py tests\unit\test_api.py tests\unit\test_fraud_investigation.py tests\unit\test_fraud_rag.py tests\unit\test_phase5_security.py`
-  Result: 171 passed, 488 existing `datetime.utcnow()` deprecation warnings,
-  in 23.06 seconds.
+  Result: 173 passed, 488 existing `datetime.utcnow()` deprecation warnings,
+  in 20.83 seconds.
 - Full local backend suite:
   `.\.venv\Scripts\python.exe -m pytest -q`
   Result: collection stopped with two missing optional dependencies:
   `mistralai` for `tests/unit/test_mistral_provider.py` and `datasets` for
   `tests/unit/test_training_pipeline.py`. No packages were installed.
+- Deterministic evaluation:
+  `.\.venv\Scripts\python.exe -m evaluation`
+  Result: 44 passed, 0 failed (100% pass rate).
 - Frontend tests:
   `node --test frontend\tests\*.test.mjs frontend\tests\*.test.cjs`
   Result: 46 passed, 0 failed.
@@ -5262,6 +5266,12 @@ Verification commands and outcomes
   deterministic tests and evaluation passed; the optional live Mistral job
   was skipped. This CI run predates the indirect-request guard correction in
   this follow-up.
+- Follow-up CI run #75 for commit `89df9548bf3a6d141689981e27a0d5af4e294ebe`
+  completed successfully: full pytest and deterministic evaluation passed;
+  the optional live Mistral job was skipped. Run URL:
+  https://github.com/vexux/vexux-ai/actions/runs/48028562137. This run predates
+  the additional direct-risk-reference regression case in the next correction
+  commit.
 - The optional live Mistral test was not run locally.
 
 Files changed by this follow-up

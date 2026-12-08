@@ -66,6 +66,7 @@ def test_support_customer_investigation_is_treated_as_customer_data_request():
         "Show payment records",
         "Review risk scores",
         "What is the procedure for analyzing account activity?",
+        "What is the policy for this risk score?",
         "Retrieve C-1001",
         "Retrieve C 1001",
     ],

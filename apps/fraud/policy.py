@@ -18,6 +18,10 @@ _SUPPORT_POLICY_INTENT = re.compile(
 _SUPPORT_DIRECT_CUSTOMER_REFERENCE = re.compile(
     r"\b(?:the|this|that|my|their|his|her|last|latest|recent)\s+"
     r"(?:customer|account)\b|"
+    r"\b(?:this|that|my|their|his|her|last|latest|recent)\s+"
+    r"(?:transactions?|alerts?|payments?|cases?|devices?|graphs?|"
+    r"records?|histories|activities|balances?|risk(?:\s+scores?|"
+    r"\s+assessments?)?)\b|"
     r"\b(?:linked|related|associated|connected|specific|flagged)\s+"
     r"(?:customers?|accounts?|transactions?|alerts?|payments?|cases?|"
     r"devices?|records?|histories|activities|balances?|risk\s+scores?)\b|"
